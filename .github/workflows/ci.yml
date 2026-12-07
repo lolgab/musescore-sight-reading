@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # weekly: catch breaking changes in new MuseScore Studio releases
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Unit tests (generator, theory, stats, checker)
+        run: node --test tests/
+      - name: Install qmllint
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qt6-declarative-dev-tools
+      - name: Lint QML
+        run: node scripts/lint-qml.mjs /usr/lib/qt6/bin/qmllint
+      - name: Package plugin
+        id: pkg
+        run: echo "zip=$(scripts/package.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SightReadingTrainer
+          path: ${{ steps.pkg.outputs.zip }}
+
+  musescore:
+    name: MuseScore ${{ matrix.musescore }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # "latest" is resolved at run time; the oldest supported release is pinned
+        musescore: [latest, v4.7.0]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libopengl0 libglib2.0-0t64 libdbus-1-3 libfontconfig1 libfreetype6 \
+            libnss3 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libasound2t64 libpulse0 libjack-jackd2-0 libsndfile1
+      - name: Download MuseScore Studio
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ matrix.musescore }}"
+          if [ "$tag" = latest ]; then
+            tag="$(gh release view -R musescore/MuseScore --json tagName -q .tagName)"
+          fi
+          echo "Testing against MuseScore $tag"
+          gh release download "$tag" -R musescore/MuseScore -p '*x86_64.AppImage' -O mscore.AppImage
+          chmod +x mscore.AppImage
+          ./mscore.AppImage --appimage-extract > /dev/null
+          echo "MSCORE=$PWD/squashfs-root/AppRun" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/Documents/MuseScore4/Plugins"
+      - name: Smoke test the plugin inside MuseScore
+        env:
+          QT_QPA_PLATFORM: offscreen
+          MU_QT_QPA_PLATFORM: offscreen
+        run: node --test tests/musescore/smoke.mjs
+      - name: Upload MuseScore logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: musescore-logs-${{ matrix.musescore }}
+          path: ~/.local/share/MuseScore/MuseScore4/logs
+          if-no-files-found: ignore
