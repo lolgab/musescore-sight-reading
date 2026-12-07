@@ -95,7 +95,7 @@ tests/musescore/                end-to-end smoke tests inside a real MuseScore
 ```
 
 ```sh
-node --test tests/                       # unit tests (no MuseScore needed)
+node --test tests/*.test.mjs             # unit tests (no MuseScore needed)
 node scripts/lint-qml.mjs                # qmllint, fails on syntax errors
 node --test tests/musescore/smoke.mjs    # runs inside MuseScore (set MSCORE=/path/to/mscore)
 scripts/package.sh                       # builds dist/SightReadingTrainer-<version>.zip
