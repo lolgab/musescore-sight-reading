@@ -1,4 +1,5 @@
 .pragma library
+.import "instruments.js" as Instruments
 
 // Graded levels. Progression borrows from ftrain/sightreading (rhythm first,
 // then keys around the circle of fifths), Note Rush (range grows from the
@@ -43,21 +44,94 @@ var LEVELS = [
     { name: "Tenor clef", tempo: 66, opts: { staves: [{ clef: "tenor", low: 22, high: 30 }], durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } }
 ];
 
-function count() {
-    return LEVELS.length;
+// Guitar: open position string by string, then the whole first position,
+// guitar keys (G, D, A minor, E minor), then higher positions. Follows the
+// usual order of classical and modern guitar reading methods.
+function gpos(position, strings) {
+    return Instruments.positionStaff("guitar", position, strings || [1, 2, 3, 4, 5, 6]);
 }
 
-function get(index) {
-    var i = Math.max(0, Math.min(LEVELS.length - 1, index));
-    return LEVELS[i];
+var GUITAR_LEVELS = [
+    { name: "Open position, strings 1–2", tempo: 60, opts: { staves: [gpos(1, [1, 2])], durations: ["1", "2"], maxInterval: 2, restRate: 0, measures: 4 } },
+    { name: "Open position, strings 1–3", tempo: 60, opts: { staves: [gpos(1, [1, 2, 3])], durations: ["2", "4"], maxInterval: 2, restRate: 0, measures: 4 } },
+    { name: "Open position, strings 4–6", tempo: 60, opts: { staves: [gpos(1, [4, 5, 6])], durations: ["2", "4"], maxInterval: 2, restRate: 0, measures: 4 } },
+    { name: "First position, all strings", tempo: 66, opts: { staves: [gpos(1)], durations: ["2", "4"], maxInterval: 3, restRate: 0.1, measures: 8 } },
+    { name: "Eighth notes", tempo: 66, opts: { staves: [gpos(1)], durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "3/4 and dotted rhythms", tempo: 66, opts: { staves: [gpos(1)], timeSig: "3/4", durations: ["2.", "2", "4.", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "G major / E minor", tempo: 72, opts: { staves: [gpos(1)], keyFifths: 1, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "A minor (G♯)", tempo: 72, opts: { staves: [gpos(1)], keyFifths: 0, minor: true, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "D major / B minor", tempo: 72, opts: { staves: [gpos(1)], keyFifths: 2, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Accidentals, first position", tempo: 72, opts: { staves: [gpos(1)], durations: ["2", "4", "8"], maxInterval: 4, accidentalRate: 0.15, restRate: 0.1, measures: 8 } },
+    { name: "6/8 time", tempo: 60, opts: { staves: [gpos(1)], timeSig: "6/8", durations: ["2.", "4.", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Second position (D major)", tempo: 66, opts: { staves: [gpos(2)], keyFifths: 2, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Fifth position", tempo: 66, opts: { staves: [gpos(5)], durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Fifth position, A major", tempo: 72, opts: { staves: [gpos(5)], keyFifths: 3, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Sixteenths", tempo: 60, opts: { staves: [gpos(1)], durations: ["4", "8", "8.", "16"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Double stops (3rds and 6ths)", tempo: 60, opts: { staves: [gpos(1)], durations: ["2", "4"], maxInterval: 3, chordRate: 0.35, chordIntervals: [3, 6], restRate: 0.05, measures: 8 } },
+    { name: "Seventh position", tempo: 66, opts: { staves: [gpos(7)], keyFifths: 1, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Syncopation", tempo: 72, opts: { staves: [gpos(5)], durations: ["2", "4", "8"], syncopation: true, maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Ninth position", tempo: 66, opts: { staves: [gpos(9)], keyFifths: 4, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Wide leaps, accidentals", tempo: 76, opts: { staves: [gpos(5)], keyFifths: -1, durations: ["2", "4", "8"], maxInterval: 7, stepwiseBias: 0.3, accidentalRate: 0.1, restRate: 0.1, measures: 8 } }
+];
+
+// Bass guitar: open position two strings at a time, the first position, the
+// flat and sharp keys bass lines live in, rhythm, then higher positions.
+function bpos(position, strings) {
+    return Instruments.positionStaff("bass", position, strings || [1, 2, 3, 4]);
 }
 
-function names() {
+var BASS_LEVELS = [
+    { name: "Open position, E and A strings", tempo: 60, opts: { staves: [bpos(1, [3, 4])], durations: ["1", "2"], maxInterval: 2, restRate: 0, measures: 4 } },
+    { name: "Open position, D and G strings", tempo: 60, opts: { staves: [bpos(1, [1, 2])], durations: ["2", "4"], maxInterval: 2, restRate: 0, measures: 4 } },
+    { name: "First position, all strings", tempo: 66, opts: { staves: [bpos(1)], durations: ["2", "4"], maxInterval: 3, restRate: 0.1, measures: 8 } },
+    { name: "Quarter rests", tempo: 72, opts: { staves: [bpos(1)], durations: ["2", "4"], maxInterval: 4, restRate: 0.25, measures: 8 } },
+    { name: "Eighth notes", tempo: 72, opts: { staves: [bpos(1)], durations: ["4", "8"], maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "F major / D minor", tempo: 72, opts: { staves: [bpos(1)], keyFifths: -1, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "G major / E minor", tempo: 72, opts: { staves: [bpos(1)], keyFifths: 1, durations: ["2", "4", "8"], maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "B♭ major / G minor", tempo: 76, opts: { staves: [bpos(1)], keyFifths: -2, durations: ["4", "8"], maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "D and A major", tempo: 76, opts: { staves: [bpos(1)], keyFifths: 3, durations: ["4", "8"], maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "Dotted rhythms", tempo: 72, opts: { staves: [bpos(1)], durations: ["2.", "4.", "4", "8"], maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "Octave leaps", tempo: 76, opts: { staves: [bpos(1)], durations: ["4", "8"], maxInterval: 7, stepwiseBias: 0.25, restRate: 0.15, measures: 8 } },
+    { name: "Second position", tempo: 72, opts: { staves: [bpos(2)], keyFifths: 2, durations: ["4", "8"], maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "Syncopation", tempo: 80, opts: { staves: [bpos(1)], durations: ["4", "8"], syncopation: true, maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "Fifth position", tempo: 72, opts: { staves: [bpos(5)], durations: ["4", "8"], maxInterval: 4, restRate: 0.15, measures: 8 } },
+    { name: "Sixteenths", tempo: 66, opts: { staves: [bpos(1)], durations: ["4", "8", "16"], maxInterval: 4, restRate: 0.1, measures: 8 } },
+    { name: "Accidentals", tempo: 72, opts: { staves: [bpos(1)], durations: ["4", "8"], maxInterval: 4, accidentalRate: 0.15, restRate: 0.15, measures: 8 } },
+    { name: "Seventh position, E major", tempo: 76, opts: { staves: [bpos(7)], keyFifths: 4, durations: ["4", "8"], maxInterval: 5, restRate: 0.15, measures: 8 } }
+];
+
+function listFor(instrument) {
+    if (instrument === "guitar") {
+        return GUITAR_LEVELS;
+    }
+    if (instrument === "bass") {
+        return BASS_LEVELS;
+    }
+    return LEVELS;
+}
+
+function count(instrument) {
+    return listFor(instrument).length;
+}
+
+function get(index, instrument) {
+    var list = listFor(instrument);
+    var i = Math.max(0, Math.min(list.length - 1, index));
+    return list[i];
+}
+
+function names(instrument) {
+    var list = listFor(instrument);
     var out = [];
-    for (var i = 0; i < LEVELS.length; i++) {
-        out.push((i + 1) + ". " + LEVELS[i].name);
+    for (var i = 0; i < list.length; i++) {
+        out.push((i + 1) + ". " + list[i].name);
     }
     return out;
+}
+
+/** Statistics key of a level: the index for piano (as before), "guitar:3" otherwise. */
+function statsId(index, instrument) {
+    return !instrument || instrument === "piano" ? index : instrument + ":" + index;
 }
 
 /**
@@ -65,7 +139,7 @@ function names() {
  * level all reached `threshold` accuracy; suggest going back after two runs
  * under 60 %.
  */
-function recommend(levelIndex, recentAccuracies, threshold, window) {
+function recommend(levelIndex, recentAccuracies, threshold, window, instrument) {
     threshold = threshold || 0.9;
     window = window || 3;
     var n = recentAccuracies.length;
@@ -76,7 +150,7 @@ function recommend(levelIndex, recentAccuracies, threshold, window) {
                 ok = false;
             }
         }
-        if (ok && levelIndex < LEVELS.length - 1) {
+        if (ok && levelIndex < listFor(instrument).length - 1) {
             return { action: "advance", level: levelIndex + 1 };
         }
     }

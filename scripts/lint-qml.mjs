@@ -34,7 +34,7 @@ let critical = 0;
 for (const file of report.files || []) {
   for (const w of file.warnings || []) {
     const where = `${path.relative(root, file.filename)}:${w.line ?? "?"}:${w.column ?? "?"}`;
-    if (w.type === "critical" || w.id === "syntax") {
+    if (w.type === "critical" || w.id === "syntax" || /shadows final member/.test(w.message || "")) {
       critical++;
       console.error(`ERROR ${where} ${w.message}`);
     } else if (process.env.VERBOSE) {

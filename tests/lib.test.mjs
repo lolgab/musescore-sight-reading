@@ -7,6 +7,8 @@ const Gen = loadQmlJs("generator.js");
 const Levels = loadQmlJs("levels.js");
 const Stats = loadQmlJs("stats.js");
 const Checker = loadQmlJs("checker.js");
+const Presets = loadQmlJs("presets.js");
+const Instruments = loadQmlJs("instruments.js");
 
 test("theory: midi pitch and tpc", () => {
   assert.equal(Theory.midiPitch(28, 0), 60); // C4
@@ -185,4 +187,114 @@ test("generator: onsets merge staves by tick", () => {
     assert.ok(o.n / o.d * 1920 <= o.gap);
     assert.ok(o.notes.every((n, i) => i === 0 || n.pitch >= o.notes[i - 1].pitch));
   }
+});
+
+test("presets: every level round-trips through the custom form", () => {
+  for (const inst of ["piano", "guitar", "bass"]) for (let i = 0; i < Levels.count(inst); i++) {
+    const level = Levels.get(i, inst);
+    const form = Presets.fromLevel(level, inst);
+    assert.equal(form.instrument, inst);
+    const opts = Presets.toOptions(form);
+    const want = Gen.merge(Gen.defaultOptions(), level.opts);
+    assert.equal(form.tempo, level.tempo);
+    for (const k of ["keyFifths", "timeSig", "measures", "maxInterval", "restRate", "accidentalRate", "chordRate", "stepwiseBias"]) {
+      assert.equal(opts[k], want[k], `level ${i + 1} ${k}`);
+    }
+    assert.equal(!!opts.minor, !!want.minor);
+    assert.equal(!!opts.syncopation, !!want.syncopation);
+    assert.deepEqual(JSON.parse(JSON.stringify(opts.staves)), JSON.parse(JSON.stringify(want.staves)), `level ${i + 1} staves`);
+    assert.deepEqual([...opts.durations], [...want.durations]);
+    assert.deepEqual([...opts.chordIntervals], [...want.chordIntervals]);
+    Gen.generate(opts, seededMath(i)); // generator accepts the result
+  }
+});
+
+test("presets: form starts from the selected level and keeps its settings", () => {
+  const acc = Levels.LEVELS.findIndex((l) => l.name === "Accidentals");
+  const form = Presets.fromLevel(Levels.get(acc));
+  assert.equal(form.accidentals, 15);
+  assert.equal(form.clef, "treble");
+  assert.equal(form.ledgers, 0);
+  const grand = Presets.fromLevel(Levels.get(Levels.LEVELS.findIndex((l) => l.name === "Grand staff")));
+  assert.equal(grand.clef, "grand");
+  // C position keeps its exact five-note range until the clef/ledgers change
+  const cpos = Presets.fromLevel(Levels.get(0));
+  assert.equal(Presets.rangeText(cpos), "C4–G4");
+  const moreLedgers = Presets.withField(cpos, "ledgers", 2);
+  assert.equal(moreLedgers.staves, null);
+  assert.equal(Presets.rangeText(moreLedgers), "G3–D6");
+  const tweaked = Presets.withField(form, "accidentals", 30);
+  assert.equal(Presets.toOptions(tweaked).accidentalRate, 0.3);
+  assert.equal(form.accidentals, 15, "original untouched");
+  const toggled = Presets.toggleDuration(form, "8");
+  assert.ok(!toggled.durations.includes("8"));
+  assert.ok(Presets.toggleDuration(toggled, "8").durations.includes("8"));
+});
+
+test("presets: saved list upsert, remove and parsing", () => {
+  const form = Presets.fromLevel(Levels.get(3));
+  let list = Presets.upsert([], "Mine", form);
+  list = Presets.upsert(list, "Other", form);
+  list = Presets.upsert(list, "Mine", Presets.withField(form, "measures", 2));
+  assert.deepEqual([...list.map((p) => p.name)], ["Mine", "Other"]);
+  assert.equal(Presets.find(list, "Mine").form.measures, 2);
+  const parsed = Presets.parseList(JSON.stringify(list));
+  assert.equal(parsed.length, 2);
+  assert.deepEqual([...Presets.remove(parsed, "Mine").map((p) => p.name)], ["Other"]);
+  assert.deepEqual([...Presets.parseList("garbage")], []);
+  assert.equal(Presets.parseForm("", "fallback"), "fallback");
+  assert.equal(Presets.parseForm(JSON.stringify(form), null).measures, form.measures);
+});
+
+test("instruments: fretboard geometry", () => {
+  // E4 on guitar: open 1st string, 5th fret on the 2nd, 9th on the 3rd, 14th on the 4th
+  assert.deepEqual(JSON.parse(JSON.stringify(Instruments.fretPositions("guitar", 64, 15))),
+    [{ string: 1, fret: 0 }, { string: 2, fret: 5 }, { string: 3, fret: 9 }, { string: 4, fret: 14 }]);
+  assert.equal(Instruments.pitchAt("bass", 4, 0), 28); // low E1
+  assert.deepEqual({ ...Instruments.positionFrets(1) }, { low: 0, high: 4 });
+  assert.deepEqual({ ...Instruments.positionFrets(5) }, { low: 5, high: 8 });
+  const fifth = Instruments.positionStaff("guitar", 5, [1, 2, 3, 4, 5, 6]);
+  assert.equal(fifth.clef, "guitar");
+  assert.equal(Theory.stepToText(fifth.low), "A2");
+  assert.equal(Theory.stepToText(fifth.high), "C5");
+  assert.equal(Instruments.positionLabel(7), "VII");
+  assert.equal(Instruments.stringsLabel("guitar", [1, 2, 3]), "strings 1–3");
+});
+
+test("instruments: guitar and bass exercises stay playable in their position", () => {
+  for (const inst of ["guitar", "bass"]) {
+    assert.ok(Levels.count(inst) >= 15, `${inst} has a level ladder`);
+    for (let i = 0; i < Levels.count(inst); i++) {
+      const level = Levels.get(i, inst);
+      const st = level.opts.staves[0];
+      for (let seed = 1; seed <= 5; seed++) {
+        const ex = Gen.generate(level.opts, seededMath(seed * 31 + i));
+        for (const ev of ex.staves[0].events) for (const n of ev.notes) {
+          assert.ok(n.pitch >= st.lowPitch && n.pitch <= st.highPitch, `${inst} level ${i + 1}: ${n.pitch} outside ${st.lowPitch}-${st.highPitch}`);
+        }
+      }
+    }
+  }
+  // B-flat major on guitar never asks for E-flat below the open low E
+  const flat = Gen.generate({ staves: [Instruments.positionStaff("guitar", 1, [6])], keyFifths: -2, measures: 16, durations: ["4"], restRate: 0 }, seededMath(5));
+  assert.ok(flat.staves[0].events.every((e) => e.notes.every((n) => n.pitch >= 40)));
+  // statistics keep piano ids, namespace the others
+  assert.equal(Levels.statsId(3, "piano"), 3);
+  assert.equal(Levels.statsId(3, "guitar"), "guitar:3");
+});
+
+test("presets: guitar custom form edits position and strings", () => {
+  const form = Presets.fromLevel(Levels.get(0, "guitar"), "guitar");
+  assert.deepEqual([...form.strings], [1, 2]);
+  assert.equal(form.position, 1);
+  const fifth = Presets.withField(form, "position", 5);
+  assert.equal(fifth.staves, null);
+  assert.equal(Presets.rangeText(fifth), "E4–C5"); // strings 1–2 in fifth position
+  const more = Presets.toggleString(fifth, 3);
+  assert.deepEqual([...more.strings], [1, 2, 3]);
+  assert.equal(Presets.rangeText(more), "C4–C5");
+  assert.deepEqual([...Presets.toggleString(Presets.toggleString(form, 1), 2).strings], [2], "last string stays on");
+  const list = Presets.upsert(Presets.upsert([], "Piano one", Presets.fromLevel(Levels.get(0))), "Guitar one", form);
+  assert.deepEqual([...Presets.forInstrument(list, "guitar").map((p) => p.name)], ["Guitar one"]);
+  assert.deepEqual([...Presets.forInstrument(list, "piano").map((p) => p.name)], ["Piano one"]);
 });

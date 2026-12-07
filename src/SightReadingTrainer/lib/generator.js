@@ -173,6 +173,12 @@ function rhythmForMeasure(ts, allowed, syncopation, rand) {
     return out;
 }
 
+/** True when `pitch` is inside the staff's playable limits (if it has any). */
+function playable(staff, pitch) {
+    return (staff.lowPitch === undefined || pitch >= staff.lowPitch) &&
+        (staff.highPitch === undefined || pitch <= staff.highPitch);
+}
+
 /** Build the list of usable steps for a staff. */
 function stepPool(staff, opts) {
     var pool = [];
@@ -183,9 +189,21 @@ function stepPool(staff, opts) {
         return pool;
     }
     for (var s = staff.low; s <= staff.high; s++) {
-        pool.push(s);
+        // a fretted instrument cannot play e.g. E-flat below its open E string
+        if (playable(staff, Theory.midiPitch(s, Theory.keyAlter(opts.keyFifths, Theory.letterOf(s))))) {
+            pool.push(s);
+        }
     }
     return pool;
+}
+
+/** Note for `step`, falling back to the key's spelling when an accidental is unplayable. */
+function playableNote(staff, step, alter, opts) {
+    var note = makeNote(step, alter);
+    if (!playable(staff, note.pitch)) {
+        note = makeNote(step, Theory.keyAlter(opts.keyFifths, Theory.letterOf(step)));
+    }
+    return note;
 }
 
 /** Five-finger position: five consecutive steps starting on the tonic. */
@@ -341,7 +359,7 @@ function generateStaff(staff, staffIndex, ts, opts, rand) {
             if (!isRest) {
                 var step = nextStep(prev, pool, opts, rand);
                 prev = step;
-                ev.notes.push(makeNote(step, alterFor(step, opts, rand)));
+                ev.notes.push(playableNote(staff, step, alterFor(step, opts, rand), opts));
                 if (opts.chordRate > 0 && rand() < opts.chordRate) {
                     var other = addChordTone(step, pool, opts, staffIndex > 0, rand);
                     if (other !== null) {
@@ -389,7 +407,7 @@ function flashNote(staff, opts, rand, weightOf) {
         weights.push(weightOf ? weightOf(pool[i]) : 1);
     }
     var step = pickWeighted(pool, weights, rand);
-    return makeNote(step, alterFor(step, opts, rand));
+    return playableNote(staff, step, alterFor(step, opts, rand), opts);
 }
 
 /** Flatten the notes of a staff into the sequence the user must play. */

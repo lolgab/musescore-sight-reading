@@ -1,4 +1,5 @@
 .pragma library
+.import "instruments.js" as Instruments
 
 // Writes generated exercises into a MuseScore score and reads back what the
 // user entered. Needs MuseScore 4.7+ (insertPart/removeParts/removeStaves).
@@ -20,6 +21,9 @@ var COLORS = {
 
 function clefType(ms, clef) {
     switch (clef) {
+    case "guitar": return ms.ClefType.G8_VB;
+    case "tab": return ms.ClefType.TAB;
+    case "bass8": return ms.ClefType.F8_VB;
     case "bass": return ms.ClefType.F;
     case "alto": return ms.ClefType.C3;
     case "tenor": return ms.ClefType.C4;
@@ -48,18 +52,28 @@ function isEmptyScore(ms) {
 }
 
 /**
- * Normalise the score structure: part 0 is a piano holding the exercise
- * staves, part 1 (optional) a one-staff piano named "Your notes" for answers.
+ * Normalise the score structure: part 0 is the instrument (piano, guitar,
+ * bass) holding the exercise staves, part 1 (optional) a one-staff part
+ * named "Your notes" for answers, on tablature if asked for.
  * Parts are adjusted in place: replacing part 0 via insertPart + removeParts
  * crashes MuseScore 4.7 on the next layout/export.
  */
-function rebuildParts(ms, clefs, withAnswer) {
+function rebuildParts(ms, clefs, withAnswer, instrument, answerTab) {
     var score = ms.score;
-    if (score.parts[0].instrumentId !== "piano") {
-        score.replacePart(score.parts[0], "piano");
-    }
+    var inst = Instruments.get(instrument);
+    var mainId = inst.scoreId;
+    var answerId = inst.scoreId; // tablature is a staff type set below
     var guard = 0;
-    while (score.parts[0].staves.length > clefs.length && guard++ < 8) {
+    if (score.parts[0].instrumentId !== mainId) {
+        // replacePart removes and re-inserts the part: with other parts
+        // still in the score that corrupts staff order or crashes, so drop
+        // them first (the answer part is recreated below)
+        while (score.parts.length > 1 && guard++ < 64) {
+            score.removeParts([score.parts[score.parts.length - 1]]);
+        }
+        score.replacePart(score.parts[0], mainId);
+    }
+    while (score.parts[0].staves.length > clefs.length && guard++ < 72) {
         var staves = score.parts[0].staves;
         score.removeStaves([staves[staves.length - 1]]);
     }
@@ -68,23 +82,30 @@ function rebuildParts(ms, clefs, withAnswer) {
     }
 
     var wanted = withAnswer ? 2 : 1;
-    if (withAnswer && score.parts.length >= 2 && !isAnswerPart(score.parts[1])) {
+    if (withAnswer && score.parts.length >= 2 && !isAnswerPart(score.parts[1], answerId)) {
         score.removeParts([score.parts[1]]);
     }
     while (score.parts.length > wanted && guard++ < 64) {
         score.removeParts([score.parts[score.parts.length - 1]]);
     }
     if (withAnswer && score.parts.length < 2) {
-        score.insertPart("piano", 1);
+        score.insertPart(answerId, 1);
         var answerPart = score.parts[1];
-        score.removeStaves([answerPart.staves[1]]);
+        while (answerPart.staves.length > 1 && guard++ < 72) {
+            score.removeStaves([answerPart.staves[answerPart.staves.length - 1]]);
+        }
         score.setInstrumentName(answerPart, ms.fraction(0, 1), ANSWER_PART_NAME);
         score.setInstrumentAbbreviature(answerPart, ms.fraction(0, 1), "");
     }
+    if (withAnswer && inst.tabStaffType) {
+        if (!!score.parts[1].hasTabStaff !== !!answerTab) {
+            score.setStaffType(score.parts[1].staves[0], answerTab ? inst.tabStaffType : 0);
+        }
+    }
 }
 
-function isAnswerPart(part) {
-    return part.instrumentId === "piano" && part.staves.length === 1 && part.longName === ANSWER_PART_NAME;
+function isAnswerPart(part, instrumentId) {
+    return part.instrumentId === instrumentId && part.staves.length === 1 && part.longName === ANSWER_PART_NAME;
 }
 
 function setMeasureCount(ms, count) {
@@ -96,6 +117,55 @@ function setMeasureCount(ms, count) {
     while (score.nmeasures > count && guard++ < 1000) {
         ms.removeElement(score.lastMeasure);
     }
+}
+
+/**
+ * Make every bar a plain bar of the current time signature:
+ * - remove line/page/section breaks (a break after bar 1 leaves it alone,
+ *   stretched across the whole system);
+ * - reset user stretch;
+ * - delete bars whose actual length differs from the time signature (a
+ *   pickup or a bar resized in Measure properties). Changing to the same
+ *   time signature does not re-bar them, so the exercise would be shifted
+ *   and split with ties.
+ * Returns true when a bar was deleted (the time signature may have gone
+ * with it, so the caller adds it again).
+ */
+function normalizeMeasures(ms, num, den) {
+    var score = ms.score;
+    var want = ms.fraction(num, den).ticks;
+    var m;
+    for (m = score.firstMeasure; m; m = m.nextMeasure) {
+        var breaks = [];
+        for (var i = 0; i < m.elements.length; i++) {
+            if (m.elements[i].type === ms.Element.LAYOUT_BREAK) {
+                breaks.push(m.elements[i]);
+            }
+        }
+        for (var j = 0; j < breaks.length; j++) {
+            ms.removeElement(breaks[j]);
+        }
+        if (m.userStretch !== 1) {
+            m.userStretch = 1;
+        }
+    }
+    var removed = false;
+    for (var guard = 0; guard < 200; guard++) {
+        var odd = null;
+        for (m = score.firstMeasure; m; m = m.nextMeasure) {
+            if (m.ticks.ticks !== want) {
+                odd = m;
+                break;
+            }
+        }
+        if (!odd) {
+            break;
+        }
+        score.appendMeasures(1);
+        ms.removeElement(odd);
+        removed = true;
+    }
+    return removed;
 }
 
 function removeTempoTexts(ms) {
@@ -153,7 +223,9 @@ function addClef(ms, staffIdx, clef) {
     c.rewind(ms.Cursor.SCORE_START);
     var cl = ms.newElement(ms.Element.CLEF);
     cl.concertClefType = clefType(ms, clef);
-    cl.transposingClefType = clefType(ms, clef);
+    // bass guitar is a transposing instrument: written an octave higher in a
+    // plain bass clef, F8vb only in concert pitch (as MuseScore defines it)
+    cl.transposingClefType = clef === "bass8" ? ms.ClefType.F : clefType(ms, clef);
     c.add(cl);
 }
 
@@ -225,7 +297,7 @@ function respell(ms, staffIdx, events) {
 
 /**
  * Write a generated exercise into the current score.
- * opts: { tempo, answerStaff, title }
+ * opts: { tempo, answerStaff, title, instrument ("piano"), answerTab }
  * Returns { exerciseStaves, answerStaff } (staff indices).
  */
 function writeExercise(ms, exercise, opts) {
@@ -239,13 +311,22 @@ function writeExercise(ms, exercise, opts) {
         score.setMetaTag("workTitle", opts.title);
     }
 
-    rebuildParts(ms, clefs, !!opts.answerStaff);
+    var answerTab = !!opts.answerStaff && !!opts.answerTab && !!Instruments.get(opts.instrument).tabId;
+    rebuildParts(ms, clefs, !!opts.answerStaff, opts.instrument || "piano", answerTab);
     // a new time signature re-bars existing measures: fix the count afterwards
     addTimeSig(ms, exercise.timeSig.num, exercise.timeSig.den);
     setMeasureCount(ms, exercise.measures);
+    if (normalizeMeasures(ms, exercise.timeSig.num, exercise.timeSig.den)) {
+        addTimeSig(ms, exercise.timeSig.num, exercise.timeSig.den);
+        setMeasureCount(ms, exercise.measures);
+    }
 
     var total = clefs.length + (opts.answerStaff ? 1 : 0);
     for (var st = 0; st < total; st++) {
+        if (answerTab && st === clefs.length) {
+            addClef(ms, st, "tab"); // replaces a notation clef left from before; no key signature
+            continue;
+        }
         var clef = st < clefs.length ? clefs[st] : (clefs.length === 1 ? clefs[0] : "treble");
         addClef(ms, st, clef);
         addKeySig(ms, st, exercise.keyFifths);
@@ -348,6 +429,11 @@ function enteredChord(ms) {
     if (!chord || chord.type !== ms.Element.CHORD) {
         return null;
     }
+    return describeChord(chord, note.track);
+}
+
+/** { track, tick, pitches, chord, key } for a chord. */
+function describeChord(chord, track) {
     var seg = chord.parent;
     var tick = seg && seg.tick !== undefined ? seg.tick : -1;
     var pitches = [];
@@ -356,12 +442,12 @@ function enteredChord(ms) {
     }
     pitches.sort(function (a, b) { return a - b; });
     return {
-        track: note.track,
+        track: track,
         tick: tick,
         pitches: pitches,
         chord: chord,
         // eid tells apart a re-entered chord with the same pitches
-        key: (chord.eid || "") + ":" + note.track + ":" + tick + ":" + pitches.join(",")
+        key: (chord.eid || "") + ":" + track + ":" + tick + ":" + pitches.join(",")
     };
 }
 
@@ -377,6 +463,25 @@ function steerInput(ms, staffIdx, tick, n, d) {
     if (n && d) {
         c.setDuration(n, d);
     }
+}
+
+/**
+ * Write `pitch` into a staff at `tick` with the given duration (replacing
+ * what is there), or add it to the chord at `tick`. Used for answers given on
+ * the plugin's own fretboard. Returns describeChord() of the result.
+ */
+function enterNote(ms, staffIdx, tick, n, d, pitch, addToChord) {
+    var c = ms.score.newCursor();
+    c.track = staffIdx * 4;
+    c.rewindToTick(tick);
+    if (addToChord && c.element && c.element.type === ms.Element.CHORD) {
+        c.addNote(pitch, true);
+    } else {
+        c.setDuration(n, d);
+        c.addNote(pitch, false);
+    }
+    var chord = chordAt(ms, staffIdx, tick);
+    return chord ? describeChord(chord, staffIdx * 4) : null;
 }
 
 /** Select the chord/rest at `tick` on a staff (MIDI key then starts input). */

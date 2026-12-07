@@ -18,6 +18,9 @@ import "lib/levels.js" as Levels
 import "lib/stats.js" as Stats
 import "lib/checker.js" as Checker
 import "lib/score.js" as ScoreIO
+import "lib/presets.js" as Presets
+import "lib/env.js" as Env
+import "lib/instruments.js" as Instruments
 import "ui"
 
 MuseScore {
@@ -52,6 +55,30 @@ MuseScore {
     property real memorizeEndsAt: 0
     property real now: Date.now()
 
+    // instrument: piano, guitar or bass (see lib/instruments.js)
+    property string instrument: Instruments.INSTRUMENTS[pref("instrument", "piano")] ? pref("instrument", "piano") : "piano"
+    readonly property bool fretted: Instruments.isFretted(instrument)
+    readonly property var openStrings: Instruments.get(instrument).strings
+    readonly property var instrumentModel: [
+        { text: qsTr("Piano"), value: "piano" },
+        { text: qsTr("Guitar"), value: "guitar" },
+        { text: qsTr("Bass guitar"), value: "bass" }
+    ]
+
+    // exercise selection and custom settings (see selectionModel)
+    property var savedPresets: Presets.parseList(pref("presets", ""))
+    property string selection: pref(prefKey("selection"), instrument === "piano" ? "L" + pref("level", 0) : "L0")
+    property var customForm: loadCustomForm()
+    // what the custom settings were loaded from (level, preset or last save):
+    // anything different is an unsaved change worth asking about
+    property string customBase: pref(prefKey("customBase"), "") || JSON.stringify(customForm)
+    property var replacePrompt: null      // { kind: "select" | "enable", value }
+    property string presetDraft: selection.charAt(0) === "P" ? selection.substring(1) : ""
+
+    // on-screen fretboard input
+    property var panelMarks: []
+    property int panelPartialTick: -1
+
     // flash cards
     property var flashCard: null           // { note, clef, key }
     property real flashShownAt: 0
@@ -78,13 +105,20 @@ MuseScore {
         { text: "Do Re Mi", value: "solfege" },
         { text: "C D E … H", value: "german" }
     ]
+    readonly property var keyModel: {
+        var out = [];
+        for (var f = -7; f <= 7; f++) {
+            out.push({ text: Theory.keyName(f, false) + " / " + Theory.keyName(f, true), value: f });
+        }
+        return out;
+    }
     readonly property var durationKeys: ["1", "2.", "2", "4.", "4", "8.", "8", "16"]
     readonly property var durationLabels: ["𝅝", "𝅗𝅥.", "𝅗𝅥", "♩.", "♩", "♪.", "♪", "𝅘𝅥𝅯"]
 
     // --------------------------------------------------------- persistence
     Settings {
         id: prefs
-        category: "SightReadingTrainer"
+        category: Env.settingsCategory()
     }
 
     function pref(key, fallback) {
@@ -103,6 +137,46 @@ MuseScore {
 
     function setPref(key, value) {
         prefs.setValue(key, value);
+    }
+
+    // Per-instrument preference key (piano keeps the original names).
+    function prefKey(base) {
+        return instrument === "piano" ? base : base + "." + instrument;
+    }
+
+    function loadCustomForm() {
+        var fallback = Presets.fromLevel(Levels.get(0, instrument), instrument);
+        var form = Presets.parseForm(pref(prefKey("customForm"), ""), fallback);
+        return Presets.instrumentOf(form) === instrument ? form : fallback;
+    }
+
+    function setInstrument(key) {
+        if (key === instrument) {
+            return;
+        }
+        stopAll();
+        instrument = key;
+        setPref("instrument", key);
+        selection = pref(prefKey("selection"), "L0");
+        if (!selectedPreset() && selectedLevel() < 0) {
+            selection = "L0";
+        }
+        customForm = loadCustomForm();
+        customBase = pref(prefKey("customBase"), "") || JSON.stringify(customForm);
+        replacePrompt = null;
+        presetDraft = selectedPreset() ? selectedPreset().name : "";
+        tempoControl.currentValue = selectionForm().tempo;
+        recommendation = null;
+        resultText = "";
+        statusText = qsTr("Instrument: %1. The next exercise uses it.").arg(Instruments.get(key).name);
+    }
+
+    /** "E3 (guitar)" style label for a statistics key. */
+    function statLabel(key) {
+        var i = key.indexOf(":");
+        var clef = key.substring(0, i);
+        var names = { guitar: qsTr("guitar"), bass8: qsTr("bass guitar") };
+        return key.substring(i + 1) + " " + (names[clef] || clef);
     }
 
     function saveStats() {
@@ -158,49 +232,170 @@ MuseScore {
     }
 
     // ------------------------------------------------------ exercise setup
-    function stavesFor(clef, ledgers) {
-        if (clef === "grand") {
-            var t = Theory.clefRange("treble", ledgers);
-            var b = Theory.clefRange("bass", ledgers);
-            return [{ clef: "treble", low: t.low, high: t.high }, { clef: "bass", low: b.low, high: b.high }];
+    // The exercise dropdown lists the levels ("L<index>") followed by the
+    // saved presets ("P<name>"). Custom settings start from whichever entry
+    // is selected, and can be saved as a new preset.
+    function selectionModel() {
+        var out = [];
+        var names = Levels.names(instrument);
+        for (var i = 0; i < names.length; i++) {
+            out.push({ text: names[i], value: "L" + i });
         }
-        var r = Theory.clefRange(clef, ledgers);
-        return [{ clef: clef, low: r.low, high: r.high }];
+        var mine = Presets.forInstrument(savedPresets, instrument);
+        for (var p = 0; p < mine.length; p++) {
+            out.push({ text: "★ " + mine[p].name, value: "P" + mine[p].name });
+        }
+        return out;
     }
 
-    function customOptions() {
-        var durations = [];
-        for (var i = 0; i < durationKeys.length; i++) {
-            if (durationRepeater.itemAt(i) && durationRepeater.itemAt(i).checked) {
-                durations.push(durationKeys[i]);
+    function selectedLevel() {
+        return selection.charAt(0) === "L" ? Number(selection.substring(1)) : -1;
+    }
+
+    function selectedPreset() {
+        return selection.charAt(0) === "P" ? Presets.find(Presets.forInstrument(savedPresets, instrument), selection.substring(1)) : null;
+    }
+
+    function selectionForm() {
+        var preset = selectedPreset();
+        if (preset) {
+            return Presets.copy(preset.form);
+        }
+        return Presets.fromLevel(Levels.get(Math.max(0, selectedLevel()), instrument), instrument);
+    }
+
+    function select(value) {
+        if (customMode.checked && customDirty() && value !== selection) {
+            replacePrompt = { kind: "select", value: value };
+            return;
+        }
+        applySelection(value);
+    }
+
+    function applySelection(value) {
+        replacePrompt = null;
+        selection = value;
+        setPref(prefKey("selection"), value);
+        var form = selectionForm();
+        tempoControl.currentValue = form.tempo;
+        presetDraft = selectedPreset() ? selectedPreset().name : "";
+        if (customMode.checked) {
+            loadCustom(form);
+        }
+    }
+
+    function setCustomMode(on) {
+        customMode.checked = on;
+        setPref("custom", on);
+        replacePrompt = null;
+        if (on) {
+            if (customDirty()) {
+                // keep showing the earlier changes until the user decides
+                replacePrompt = { kind: "enable", value: selection };
+            } else {
+                loadCustom(selectionForm());
             }
         }
-        if (durations.length === 0) {
-            durations = ["4"];
+    }
+
+    function customDirty() {
+        return JSON.stringify(customForm) !== customBase;
+    }
+
+    /** Replace the custom settings with `form` (a level or preset): no unsaved changes. */
+    function loadCustom(form) {
+        storeCustom(form);
+        customBase = JSON.stringify(form);
+        setPref(prefKey("customBase"), customBase);
+    }
+
+    function answerReplacePrompt(replace) {
+        var p = replacePrompt;
+        replacePrompt = null;
+        if (!p || !replace) {
+            return;
         }
-        return {
-            staves: stavesFor(clefModel[customClef.currentIndex].value, customLedgers.currentValue),
-            keyFifths: customKey.currentIndex - 7,
-            minor: customMinor.checked,
-            timeSig: Gen.TIME_SIGNATURES[customTime.currentIndex],
-            measures: customMeasures.currentValue,
-            durations: durations,
-            restRate: customRests.currentValue / 100,
-            maxInterval: customLeap.currentValue,
-            accidentalRate: customAccidentals.currentValue / 100,
-            chordRate: customChords.currentValue / 100,
-            chordIntervals: [3, 5, 6],
-            syncopation: customSyncopation.checked,
-            fiveFinger: customFiveFinger.checked
-        };
+        if (p.kind === "select") {
+            applySelection(p.value);
+        } else {
+            loadCustom(selectionForm());
+            tempoControl.currentValue = selectionForm().tempo;
+        }
+    }
+
+    function selectionText(value) {
+        var model = selectionModel();
+        for (var i = 0; i < model.length; i++) {
+            if (model[i].value === value) {
+                return model[i].text;
+            }
+        }
+        return "";
+    }
+
+    function storeCustom(form) {
+        customForm = form;
+        setPref(prefKey("customForm"), JSON.stringify(form));
+    }
+
+    function setCustom(field, value) {
+        storeCustom(Presets.withField(customForm, field, value));
+    }
+
+    function saveCustomAs(name) {
+        name = String(name || "").trim();
+        if (!name) {
+            statusText = qsTr("Type a name for the preset first.");
+            return;
+        }
+        var form = Presets.withField(customForm, "tempo", tempoControl.currentValue);
+        var replaced = Presets.find(savedPresets, name) !== null;
+        savedPresets = Presets.upsert(savedPresets, name, form);
+        setPref("presets", JSON.stringify(savedPresets));
+        loadCustom(form);
+        selection = "P" + name;
+        setPref(prefKey("selection"), selection);
+        presetDraft = name;
+        statusText = replaced ? qsTr("Preset “%1” updated.").arg(name) : qsTr("Saved preset “%1”.").arg(name);
+    }
+
+    function deleteSelectedPreset() {
+        var preset = selectedPreset();
+        if (!preset) {
+            return;
+        }
+        savedPresets = Presets.remove(savedPresets, preset.name);
+        setPref("presets", JSON.stringify(savedPresets));
+        selection = "L0";
+        setPref(prefKey("selection"), selection);
+        presetDraft = "";
+        statusText = qsTr("Deleted preset “%1”.").arg(preset.name);
     }
 
     function currentOptions() {
-        return customMode.checked ? customOptions() : Levels.get(levelDropdown.currentIndex).opts;
+        if (customMode.checked) {
+            return Presets.toOptions(customForm);
+        }
+        var preset = selectedPreset();
+        return preset ? Presets.toOptions(preset.form) : Levels.get(Math.max(0, selectedLevel()), instrument).opts;
     }
 
+    function exerciseTitle() {
+        if (customMode.checked) {
+            return qsTr("Custom exercise");
+        }
+        var preset = selectedPreset();
+        return preset ? preset.name : Levels.names(instrument)[Math.max(0, selectedLevel())];
+    }
+
+    // Statistics key: level index (piano) or "guitar:3", "preset:<name>",
+    // or -1 / "guitar:custom" for custom settings.
     function levelId() {
-        return customMode.checked ? -1 : levelDropdown.currentIndex;
+        if (customMode.checked) {
+            return instrument === "piano" ? -1 : instrument + ":custom";
+        }
+        var preset = selectedPreset();
+        return preset ? "preset:" + preset.name : Levels.statsId(Math.max(0, selectedLevel()), instrument);
     }
 
     function newExercise() {
@@ -209,9 +404,12 @@ MuseScore {
             var opts = currentOptions();
             var ex = Gen.generate(opts);
             var useAnswer = waitMode.checked;
-            var title = customMode.checked ? qsTr("Custom exercise") : Levels.names()[levelDropdown.currentIndex];
+            var title = exerciseTitle();
             var layout = edit(qsTr("New sight-reading exercise"), function () {
-                return ScoreIO.writeExercise(ms(), ex, { tempo: tempoControl.currentValue, answerStaff: useAnswer, title: title });
+                return ScoreIO.writeExercise(ms(), ex, {
+                    tempo: tempoControl.currentValue, answerStaff: useAnswer, title: title,
+                    instrument: root.instrument, answerTab: root.fretted && answerOnTab.checked
+                });
             });
             if (!layout) {
                 return;
@@ -264,6 +462,8 @@ MuseScore {
             now: Date.now()
         });
         hiddenMeasure = -1;
+        panelMarks = [];
+        panelPartialTick = -1;
         edit(qsTr("Start practice"), function () {
             var api = ms();
             ScoreIO.clearStaff(api, answerStaff);
@@ -277,7 +477,9 @@ MuseScore {
         var current = ScoreIO.enteredChord(ms());
         lastInputKey = current ? current.key : "";
         resultText = "";
-        statusText = qsTr("Click the score, press N for note input and play the notes on your MIDI keyboard (or type them).");
+        statusText = fretted
+            ? qsTr("Click the notes on the fretboard below, or click the score, press N and type them (fret numbers on tablature).")
+            : qsTr("Click the score, press N for note input and play the notes on your MIDI keyboard (or type them).");
         pollTimer.start();
     }
 
@@ -331,7 +533,7 @@ MuseScore {
         var firstTry = session.attempts === 0;
         var r = Checker.play(session, entered.pitches, Date.now());
         if (r.status === "partial" || r.status === "done") {
-            return;
+            return r.status;
         }
         var onset = onsetList[r.index];
         var ok = r.status === "correct";
@@ -360,6 +562,39 @@ MuseScore {
         } else {
             steerToCurrent();
         }
+        return r.status;
+    }
+
+    // Fretboard click while waiting: write the note into "Your notes" at the
+    // current onset (adding to the chord for a double stop) and grade it.
+    function answerFromPanel(string, fret, pitch) {
+        if (mode !== "waiting" || !session || session.finished || answerStaff < 0) {
+            return;
+        }
+        var onset = onsetList[session.index];
+        var addToChord = panelPartialTick === onset.tick;
+        var entered = edit(qsTr("Play note"), function () {
+            return ScoreIO.enterNote(ms(), answerStaff, onset.tick, onset.n, onset.d, pitch, addToChord);
+        });
+        if (!entered) {
+            return;
+        }
+        lastInputKey = entered.key;
+        var expected = Checker.expectedPitches(session.sequence[session.index]);
+        var status = handleWaitInput(entered);
+        panelPartialTick = status === "partial" ? onset.tick : -1;
+        var marks = addToChord ? panelMarks.slice() : [];
+        var good = status === "correct" || status === "partial" || (ignoreOctave.checked && expected.some(function (e) { return (e - pitch) % 12 === 0; }));
+        marks.push({ string: string, fret: fret, color: good ? ScoreIO.COLORS.correct : ScoreIO.COLORS.wrong });
+        if (status === "wrong") {
+            for (var i = 0; i < expected.length; i++) {
+                var spots = Instruments.fretPositions(instrument, expected[i], 15);
+                for (var k = 0; k < spots.length; k++) {
+                    marks.push({ string: spots[k].string, fret: spots[k].fret, color: ScoreIO.COLORS.current });
+                }
+            }
+        }
+        panelMarks = marks;
     }
 
     function finishWaiting() {
@@ -371,8 +606,8 @@ MuseScore {
         resultText = qsTr("Accuracy %1% · %2 mistakes · %3 notes/min · %4 s per note")
             .arg(Math.round(s.accuracy * 100)).arg(s.mistakes)
             .arg(Math.round(s.notesPerMinute)).arg((s.avgReactionMs / 1000).toFixed(1));
-        if (!customMode.checked) {
-            recommendation = Levels.recommend(levelDropdown.currentIndex, Stats.recentAccuracies(stats, "read", levelDropdown.currentIndex, 5));
+        if (!customMode.checked && selectedLevel() >= 0) {
+            recommendation = Levels.recommend(selectedLevel(), Stats.recentAccuracies(stats, "read", levelId(), 5), 0, 0, instrument);
         }
         statusText = s.accuracy >= 0.9 ? qsTr("Great reading!") : qsTr("Finished. Try again or generate a new exercise.");
     }
@@ -397,6 +632,13 @@ MuseScore {
     // ---------------------------------------------------------- flash cards
     function flashPool(clef) {
         var range = Theory.clefRange(clef, flashLedgers.currentValue);
+        if (fretted) {
+            // open strings up to the chosen fret on the highest string
+            range = {
+                low: Instruments.stepAtOrAbove(openStrings[openStrings.length - 1]),
+                high: Instruments.stepAtOrBelow(openStrings[0] + flashMaxFret.currentValue)
+            };
+        }
         var c = Theory.CLEFS[clef];
         var pool = [];
         for (var s = range.low; s <= range.high; s++) {
@@ -433,7 +675,7 @@ MuseScore {
     }
 
     function nextFlash() {
-        var clefChoice = clefModel[flashClef.currentIndex].value;
+        var clefChoice = fretted ? Instruments.get(instrument).clefs[0] : clefModel[flashClef.currentIndex].value;
         var clef = clefChoice === "grand" ? (Math.random() < 0.5 ? "treble" : "bass") : clefChoice;
         var p = flashPool(clef);
         var fifths = flashKey.currentIndex - 7;
@@ -441,7 +683,9 @@ MuseScore {
         var prev = flashCard ? flashCard.note.step : null;
         var note = null;
         for (var attempt = 0; attempt < 6; attempt++) {
-            note = Gen.flashNote({ clef: clef, low: p.low, high: p.high }, opts, Math.random, function (step) {
+            note = Gen.flashNote(fretted
+                ? { clef: clef, low: p.low, high: p.high, lowPitch: openStrings[openStrings.length - 1], highPitch: openStrings[0] + flashMaxFret.currentValue }
+                : { clef: clef, low: p.low, high: p.high }, opts, Math.random, function (step) {
                 if (!flashAdaptive.checked) {
                     return 1;
                 }
@@ -454,7 +698,9 @@ MuseScore {
         }
         var useAnswer = flashMidi.checked;
         var layout = edit(qsTr("Flash card"), function () {
-            return ScoreIO.writeFlashCard(ms(), clef, fifths, note, { answerStaff: useAnswer });
+            return ScoreIO.writeFlashCard(ms(), clef, fifths, note, {
+                answerStaff: useAnswer, instrument: root.instrument, answerTab: root.fretted && answerOnTab.checked
+            });
         });
         if (!layout) {
             stopAll();
@@ -468,6 +714,7 @@ MuseScore {
         flashLocked = false;
         flashFeedback = "";
         flashFeedbackPc = -1;
+        panelMarks = [];
         if (useAnswer) {
             edit(qsTr("Flash card input"), function () {
                 ScoreIO.selectAt(ms(), answerStaff, 0);
@@ -492,6 +739,26 @@ MuseScore {
         }
         var ok = ((flashCard.note.pitch % 12) + 12) % 12 === pc;
         gradeFlash(ok, ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"][pc]);
+    }
+
+    // Fretboard click on a flash card: the exact note (octave counts unless
+    // "Ignore octave" is on). Feedback shows every place the note can be played.
+    function answerFretboard(string, fret, pitch) {
+        if (mode !== "flash" || flashLocked || !flashCard) {
+            return;
+        }
+        var target = flashCard.note.pitch;
+        var ok = ignoreOctave.checked ? ((pitch - target) % 12 + 12) % 12 === 0 : pitch === target;
+        var marks = [];
+        var spots = Instruments.fretPositions(instrument, target, flashMaxFret.currentValue);
+        for (var i = 0; i < spots.length; i++) {
+            marks.push({ string: spots[i].string, fret: spots[i].fret, color: ScoreIO.COLORS.correct });
+        }
+        if (!ok) {
+            marks.push({ string: string, fret: fret, color: ScoreIO.COLORS.wrong });
+        }
+        panelMarks = marks;
+        gradeFlash(ok, pitchesText([pitch]));
     }
 
     function handleFlashInput(entered) {
@@ -637,6 +904,19 @@ MuseScore {
         anchors.margins: 12
         spacing: 8
 
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            StyledTextLabel { text: qsTr("Instrument") }
+            StyledDropdown {
+                id: instrumentDropdown
+                Layout.preferredWidth: 160
+                model: root.instrumentModel
+                currentIndex: Math.max(0, indexOfValue(root.instrument))
+                onActivated: function (index, value) { root.setInstrument(value); }
+            }
+        }
+
         StyledTabBar {
             id: tabs
             Layout.fillWidth: true
@@ -688,28 +968,50 @@ MuseScore {
                     StyledDropdown {
                         id: levelDropdown
                         Layout.fillWidth: true
-                        enabled: !customMode.checked
-                        model: {
-                            var out = [];
-                            var names = Levels.names();
-                            for (var i = 0; i < names.length; i++) {
-                                out.push({ text: names[i], value: i });
-                            }
-                            return out;
-                        }
-                        currentIndex: root.pref("level", 0)
-                        onActivated: function (index, value) {
-                            currentIndex = index;
-                            root.setPref("level", index);
-                            tempoControl.currentValue = Levels.get(index).tempo;
-                        }
+                        model: root.selectionModel()
+                        currentIndex: Math.max(0, indexOfValue(root.selection))
+                        onActivated: function (index, value) { root.select(value); }
                     }
 
                     CheckBox {
                         id: customMode
-                        text: qsTr("Custom settings")
+                        text: qsTr("Custom settings (start from the exercise above)")
                         checked: root.pref("custom", false)
-                        onClicked: { checked = !checked; root.setPref("custom", checked); }
+                        onClicked: root.setCustomMode(!checked)
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: root.replacePrompt !== null
+                        color: ui.theme.backgroundSecondaryColor
+                        border.color: ui.theme.accentColor
+                        radius: 4
+                        implicitHeight: replaceColumn.implicitHeight + 16
+                        ColumnLayout {
+                            id: replaceColumn
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            StyledTextLabel {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                horizontalAlignment: Text.AlignLeft
+                                text: !root.replacePrompt ? ""
+                                      : root.replacePrompt.kind === "select"
+                                        ? qsTr("Replace your custom settings with “%1”? Your changes are not saved.").arg(root.selectionText(root.replacePrompt.value))
+                                        : qsTr("You have unsaved custom settings. Start again from “%1”, or keep them?").arg(root.selectionText(root.replacePrompt.value))
+                            }
+                            RowLayout {
+                                FlatButton { text: qsTr("Replace"); onClicked: root.answerReplacePrompt(true) }
+                                FlatButton { text: qsTr("Keep mine"); accentButton: true; onClicked: root.answerReplacePrompt(false) }
+                            }
+                            StyledTextLabel {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                horizontalAlignment: Text.AlignLeft
+                                color: ui.theme.fontSecondaryColor
+                                text: qsTr("Tip: “Save as” keeps them as a ★ preset.")
+                            }
+                        }
                     }
 
                     GridLayout {
@@ -719,45 +1021,75 @@ MuseScore {
                         columnSpacing: 8
                         rowSpacing: 6
 
-                        StyledTextLabel { text: qsTr("Clef") }
+                        StyledTextLabel { text: qsTr("Clef"); visible: !root.fretted }
                         StyledDropdown {
                             id: customClef
+                            visible: !root.fretted
                             Layout.fillWidth: true
                             model: root.clefModel
-                            currentIndex: root.pref("c.clef", 0)
-                            onActivated: function (index, value) { currentIndex = index; root.setPref("c.clef", index); }
+                            currentIndex: Math.max(0, indexOfValue(root.customForm.clef))
+                            onActivated: function (index, value) { root.setCustom("clef", value); }
                         }
 
-                        StyledTextLabel { text: qsTr("Ledger lines") }
+                        StyledTextLabel { text: qsTr("Ledger lines"); visible: !root.fretted }
                         NumberStepper {
                             id: customLedgers
+                            visible: !root.fretted
                             Layout.fillWidth: true
-                            currentValue: root.pref("c.ledgers", 1)
-                            minValue: 0; maxValue: 5; step: 1
-                            onValueEdited: function (v) { currentValue = v; root.setPref("c.ledgers", v); }
+                            currentValue: root.customForm.ledgers
+                            minValue: 0; maxValue: Presets.MAX_LEDGERS; step: 1
+                            onValueEdited: function (v) { root.setCustom("ledgers", v); }
+                        }
+
+                        StyledTextLabel { text: qsTr("Position"); visible: root.fretted }
+                        NumberStepper {
+                            id: customPosition
+                            visible: root.fretted
+                            Layout.fillWidth: true
+                            currentValue: root.customForm.position || 1
+                            minValue: 1; maxValue: 12; step: 1
+                            measureUnitsSymbol: qsTr("(%1)").arg(Instruments.positionLabel(root.customForm.position || 1))
+                            onValueEdited: function (v) { root.setCustom("position", v); }
+                        }
+
+                        StyledTextLabel { text: qsTr("Strings"); visible: root.fretted }
+                        Flow {
+                            visible: root.fretted
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Repeater {
+                                model: root.openStrings.length
+                                CheckBox {
+                                    text: String(index + 1)
+                                    checked: (root.customForm.strings || []).indexOf(index + 1) >= 0
+                                    onClicked: root.storeCustom(Presets.toggleString(root.customForm, index + 1))
+                                }
+                            }
+                        }
+
+                        StyledTextLabel { text: qsTr("Range") }
+                        StyledTextLabel {
+                            id: customRange
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            text: Presets.rangeText(root.customForm)
                         }
 
                         StyledTextLabel { text: qsTr("Key") }
                         StyledDropdown {
                             id: customKey
                             Layout.fillWidth: true
-                            model: {
-                                var out = [];
-                                for (var f = -7; f <= 7; f++) {
-                                    out.push({ text: Theory.keyName(f, false) + " / " + Theory.keyName(f, true), value: f });
-                                }
-                                return out;
-                            }
-                            currentIndex: root.pref("c.key", 7)
-                            onActivated: function (index, value) { currentIndex = index; root.setPref("c.key", index); }
+                            model: root.keyModel
+                            currentIndex: root.customForm.keyFifths + 7
+                            onActivated: function (index, value) { root.setCustom("keyFifths", value); }
                         }
 
                         StyledTextLabel { text: qsTr("Mode") }
                         CheckBox {
                             id: customMinor
                             text: qsTr("Minor (raised 7th)")
-                            checked: root.pref("c.minor", false)
-                            onClicked: { checked = !checked; root.setPref("c.minor", checked); }
+                            checked: root.customForm.minor
+                            onClicked: root.setCustom("minor", !checked)
                         }
 
                         StyledTextLabel { text: qsTr("Time") }
@@ -767,21 +1099,21 @@ MuseScore {
                             model: {
                                 var out = [];
                                 for (var i = 0; i < Gen.TIME_SIGNATURES.length; i++) {
-                                    out.push({ text: Gen.TIME_SIGNATURES[i], value: i });
+                                    out.push({ text: Gen.TIME_SIGNATURES[i], value: Gen.TIME_SIGNATURES[i] });
                                 }
                                 return out;
                             }
-                            currentIndex: root.pref("c.time", 2)
-                            onActivated: function (index, value) { currentIndex = index; root.setPref("c.time", index); }
+                            currentIndex: Math.max(0, indexOfValue(root.customForm.timeSig))
+                            onActivated: function (index, value) { root.setCustom("timeSig", value); }
                         }
 
                         StyledTextLabel { text: qsTr("Measures") }
                         NumberStepper {
                             id: customMeasures
                             Layout.fillWidth: true
-                            currentValue: root.pref("c.measures", 8)
+                            currentValue: root.customForm.measures
                             minValue: 1; maxValue: 64; step: 1
-                            onValueEdited: function (v) { currentValue = v; root.setPref("c.measures", v); }
+                            onValueEdited: function (v) { root.setCustom("measures", v); }
                         }
 
                         StyledTextLabel { text: qsTr("Note values") }
@@ -793,8 +1125,8 @@ MuseScore {
                                 model: root.durationKeys.length
                                 CheckBox {
                                     text: root.durationLabels[index]
-                                    checked: String(root.pref("c.dur." + root.durationKeys[index], index === 2 || index === 4)) === "true"
-                                    onClicked: { checked = !checked; root.setPref("c.dur." + root.durationKeys[index], checked); }
+                                    checked: root.customForm.durations.indexOf(root.durationKeys[index]) >= 0
+                                    onClicked: root.storeCustom(Presets.toggleDuration(root.customForm, root.durationKeys[index]))
                                 }
                             }
                         }
@@ -803,56 +1135,94 @@ MuseScore {
                         NumberStepper {
                             id: customLeap
                             Layout.fillWidth: true
-                            currentValue: root.pref("c.leap", 4)
+                            currentValue: root.customForm.maxInterval
                             minValue: 1; maxValue: 8; step: 1
                             measureUnitsSymbol: qsTr("steps")
-                            onValueEdited: function (v) { currentValue = v; root.setPref("c.leap", v); }
+                            onValueEdited: function (v) { root.setCustom("maxInterval", v); }
                         }
 
                         StyledTextLabel { text: qsTr("Rests") }
                         NumberStepper {
                             id: customRests
                             Layout.fillWidth: true
-                            currentValue: root.pref("c.rests", 10)
+                            currentValue: root.customForm.rests
                             minValue: 0; maxValue: 60; step: 5
                             measureUnitsSymbol: "%"
-                            onValueEdited: function (v) { currentValue = v; root.setPref("c.rests", v); }
+                            onValueEdited: function (v) { root.setCustom("rests", v); }
                         }
 
                         StyledTextLabel { text: qsTr("Accidentals") }
                         NumberStepper {
                             id: customAccidentals
                             Layout.fillWidth: true
-                            currentValue: root.pref("c.acc", 0)
+                            currentValue: root.customForm.accidentals
                             minValue: 0; maxValue: 50; step: 5
                             measureUnitsSymbol: "%"
-                            onValueEdited: function (v) { currentValue = v; root.setPref("c.acc", v); }
+                            onValueEdited: function (v) { root.setCustom("accidentals", v); }
                         }
 
                         StyledTextLabel { text: qsTr("Two-note chords") }
                         NumberStepper {
                             id: customChords
                             Layout.fillWidth: true
-                            currentValue: root.pref("c.chords", 0)
+                            currentValue: root.customForm.chords
                             minValue: 0; maxValue: 100; step: 10
                             measureUnitsSymbol: "%"
-                            onValueEdited: function (v) { currentValue = v; root.setPref("c.chords", v); }
+                            onValueEdited: function (v) { root.setCustom("chords", v); }
                         }
 
                         CheckBox {
                             id: customSyncopation
                             Layout.columnSpan: 2
                             text: qsTr("Allow syncopation")
-                            checked: root.pref("c.sync", false)
-                            onClicked: { checked = !checked; root.setPref("c.sync", checked); }
+                            checked: root.customForm.syncopation
+                            onClicked: root.setCustom("syncopation", !checked)
                         }
                         CheckBox {
                             id: customFiveFinger
                             Layout.columnSpan: 2
                             text: qsTr("Five-finger position (no hand shifts)")
-                            checked: root.pref("c.five", false)
-                            onClicked: { checked = !checked; root.setPref("c.five", checked); }
+                            checked: root.customForm.fiveFinger
+                            onClicked: root.setCustom("fiveFinger", !checked)
                         }
+
+                        StyledTextLabel { text: qsTr("Save as") }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            NameField {
+                                id: presetName
+                                Layout.fillWidth: true
+                                hint: qsTr("Preset name")
+                                currentText: root.presetDraft
+                                onTextChanged: function (newTextValue) { root.presetDraft = newTextValue; }
+                                onAccepted: root.saveCustomAs(root.presetDraft)
+                            }
+                            FlatButton {
+                                id: savePresetButton
+                                text: root.presetDraft.trim() !== "" && Presets.find(root.savedPresets, root.presetDraft.trim()) !== null
+                                      ? qsTr("Update") : qsTr("Save")
+                                enabled: root.presetDraft.trim() !== ""
+                                onClicked: root.saveCustomAs(root.presetDraft)
+                            }
+                        }
+                    }
+
+                    FlatButton {
+                        id: deletePresetButton
+                        property bool armed: false
+                        visible: root.selection.charAt(0) === "P"
+                        text: armed ? qsTr("Click again to delete “%1”").arg(root.selection.substring(1))
+                                    : qsTr("Delete preset “%1”").arg(root.selection.substring(1))
+                        onClicked: {
+                            if (!armed) {
+                                armed = true;
+                                return;
+                            }
+                            armed = false;
+                            root.deleteSelectedPreset();
+                        }
+                        onVisibleChanged: armed = false
                     }
 
                     RowLayout {
@@ -873,7 +1243,8 @@ MuseScore {
 
                     CheckBox {
                         id: waitMode
-                        text: qsTr("Check my notes (wait mode, MIDI keyboard or note input)")
+                        text: root.fretted ? qsTr("Check my notes (wait mode: fretboard, tablature or note input)")
+                                           : qsTr("Check my notes (wait mode, MIDI keyboard or note input)")
                         checked: root.pref("wait", true)
                         onClicked: { checked = !checked; root.setPref("wait", checked); }
                     }
@@ -899,6 +1270,14 @@ MuseScore {
                             text: qsTr("Ignore octave")
                             checked: root.pref("ignoreOctave", false)
                             onClicked: { checked = !checked; root.setPref("ignoreOctave", checked); }
+                        }
+                        CheckBox {
+                            id: answerOnTab
+                            visible: root.fretted
+                            Layout.columnSpan: 2
+                            text: qsTr("“Your notes” on tablature (type fret numbers)")
+                            checked: root.pref("answerTab", true)
+                            onClicked: { checked = !checked; root.setPref("answerTab", checked); }
                         }
                         CheckBox {
                             id: readAhead
@@ -948,6 +1327,19 @@ MuseScore {
                         FlatButton { text: qsTr("Count-in"); minWidth: 90; toolTipTitle: qsTr("Toggle the count-in"); onClicked: cmd("countin") }
                     }
 
+                    // fretboard answers (guitar / bass)
+                    Fretboard {
+                        id: readFretboard
+                        Layout.fillWidth: true
+                        visible: root.fretted && waitMode.checked
+                        strings: root.openStrings
+                        frets: 15
+                        marks: root.panelMarks
+                        interactive: root.mode === "waiting"
+                        opacity: root.mode === "waiting" ? 1 : 0.5
+                        onFretClicked: function (string, fret, pitch) { root.answerFromPanel(string, fret, pitch); }
+                    }
+
                     // progress of the running exercise
                     Rectangle {
                         Layout.fillWidth: true
@@ -987,10 +1379,9 @@ MuseScore {
                         FlatButton {
                             text: root.recommendation && root.recommendation.action === "advance" ? qsTr("Next level") : qsTr("Go back")
                             onClicked: {
-                                levelDropdown.currentIndex = root.recommendation.level;
-                                root.setPref("level", root.recommendation.level);
-                                tempoControl.currentValue = Levels.get(root.recommendation.level).tempo;
+                                var level = root.recommendation.level;
                                 root.recommendation = null;
+                                root.select("L" + level);
                                 root.newExercise();
                             }
                         }
@@ -1000,7 +1391,9 @@ MuseScore {
                         wrapMode: Text.WordWrap
                         horizontalAlignment: Text.AlignLeft
                         color: ui.theme.fontSecondaryColor
-                        text: qsTr("How to play along: after “New exercise”, click into the score window, press N and play each note on your MIDI keyboard (or type letters A–G). Your notes appear in the “Your notes” staff; the exercise turns green or red. Rhythm is not graded: use ▶ Listen and the metronome to practise the timing.")
+                        text: root.fretted
+                              ? qsTr("How to play along: after “New exercise”, click each note on the fretboard above, in the position the exercise names. Or click into the score, press N and type fret numbers on the tablature staff (↑/↓ change string). The exercise turns green or red; after a mistake the fretboard shows where the note is. Rhythm is not graded: use ▶ Listen and the metronome to practise the timing.")
+                              : qsTr("How to play along: after “New exercise”, click into the score window, press N and play each note on your MIDI keyboard (or type letters A–G). Your notes appear in the “Your notes” staff; the exercise turns green or red. Rhythm is not graded: use ▶ Listen and the metronome to practise the timing.")
                     }
                 }
             }
@@ -1020,17 +1413,28 @@ MuseScore {
                         rowSpacing: 6
                         enabled: root.mode !== "flash"
 
-                        StyledTextLabel { text: qsTr("Clef") }
+                        StyledTextLabel { text: qsTr("Clef"); visible: !root.fretted }
                         StyledDropdown {
                             id: flashClef
+                            visible: !root.fretted
                             Layout.fillWidth: true
                             model: root.clefModel
                             currentIndex: root.pref("f.clef", 0)
                             onActivated: function (index, value) { currentIndex = index; root.setPref("f.clef", index); }
                         }
-                        StyledTextLabel { text: qsTr("Ledger lines") }
+                        StyledTextLabel { text: qsTr("Up to fret"); visible: root.fretted }
+                        NumberStepper {
+                            id: flashMaxFret
+                            visible: root.fretted
+                            Layout.fillWidth: true
+                            currentValue: root.pref("f.maxFret", 4)
+                            minValue: 0; maxValue: 15; step: 1
+                            onValueEdited: function (v) { currentValue = v; root.setPref("f.maxFret", v); }
+                        }
+                        StyledTextLabel { text: qsTr("Ledger lines"); visible: !root.fretted }
                         NumberStepper {
                             id: flashLedgers
+                            visible: !root.fretted
                             Layout.fillWidth: true
                             currentValue: root.pref("f.ledgers", 0)
                             minValue: 0; maxValue: 5; step: 1
@@ -1048,7 +1452,7 @@ MuseScore {
                         StyledDropdown {
                             id: flashKey
                             Layout.fillWidth: true
-                            model: customKey.model
+                            model: root.keyModel
                             currentIndex: root.pref("f.key", 7)
                             onActivated: function (index, value) { currentIndex = index; root.setPref("f.key", index); }
                         }
@@ -1136,8 +1540,19 @@ MuseScore {
                             }
                         }
                     }
-                    StyledTextLabel { text: qsTr("…or press it on the keyboard:") }
+                    StyledTextLabel { text: root.fretted ? qsTr("…or find it on the fretboard (the octave counts):") : qsTr("…or press it on the keyboard:") }
+                    Fretboard {
+                        id: flashFretboard
+                        Layout.fillWidth: true
+                        visible: root.fretted
+                        strings: root.openStrings
+                        frets: Math.max(5, flashMaxFret.currentValue)
+                        marks: root.panelMarks
+                        interactive: root.mode === "flash" && !root.flashLocked
+                        onFretClicked: function (string, fret, pitch) { root.answerFretboard(string, fret, pitch); }
+                    }
                     PianoKeyboard {
+                        visible: !root.fretted
                         Layout.fillWidth: true
                         Layout.preferredHeight: 100
                         labels: {
@@ -1229,7 +1644,7 @@ MuseScore {
                             StyledTextLabel {
                                 Layout.preferredWidth: 130
                                 horizontalAlignment: Text.AlignLeft
-                                text: modelData.key.replace(":", " ")
+                                text: root.statLabel(modelData.key)
                             }
                             Rectangle {
                                 Layout.preferredWidth: 120

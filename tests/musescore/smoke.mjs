@@ -33,14 +33,14 @@ function install() {
   fs.copyFileSync(path.join(root, "src/SightReadingTrainer/SightReadingTrainer.qml"), path.join(PLUGIN_DIR, "SightReadingTrainer.qml"));
 }
 
-function runScenario(name, runs, extra = {}) {
+function runScenario(name, runs, extra = {}, fixture = "grand-staff.mscx") {
   const scenarioPath = path.join(TMP, "srt-smoke-scenario.json");
   const resultPath = path.join(PLUGIN_DIR, "result.json");
   fs.writeFileSync(scenarioPath, JSON.stringify({ runs, ...extra }));
   fs.rmSync(resultPath, { force: true });
   const out = path.join(TMP, `srt-smoke-${name}.musicxml`);
   fs.rmSync(out, { force: true });
-  const proc = spawnSync(MSCORE, ["-o", out, path.join(here, "fixtures/grand-staff.mscx"), "--extension", URI], {
+  const proc = spawnSync(MSCORE, ["-o", out, path.join(here, "fixtures", fixture), "--extension", URI], {
     encoding: "utf8",
     timeout: 120000,
     env: process.platform === "linux" ? { QT_QPA_PLATFORM: "offscreen", MU_QT_QPA_PLATFORM: "offscreen", ...process.env } : process.env,
@@ -48,7 +48,7 @@ function runScenario(name, runs, extra = {}) {
   assert.ok(fs.existsSync(resultPath), `plugin wrote no result (exit ${proc.status})\n${proc.stderr}`);
   const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
   assert.equal(result.error, undefined, result.error);
-  assert.ok(result.ok);
+  assert.ok(result.ok, `plugin stopped (exit ${proc.status} ${proc.signal}) after: ${JSON.stringify(result).slice(-800)}\n${(proc.stderr || "").slice(-3000)}`);
   assert.ok(fs.existsSync(out), "MusicXML exported");
   return { result, xml: fs.readFileSync(out, "utf8") };
 }
@@ -64,7 +64,15 @@ function parseMusicXml(xml) {
     const part = { id: pm[1], measures: 0, staves: {}, fifths: [], clefs: [], beats: null, beatType: null, colors: [] };
     part.measures = (body.match(/<measure\b/g) || []).length;
     for (const f of body.matchAll(/<fifths>(-?\d+)<\/fifths>/g)) part.fifths.push(+f[1]);
-    for (const c of body.matchAll(/<clef(?: number="(\d)")?>\s*<sign>(\w)<\/sign>\s*<line>(\d)<\/line>/g)) part.clefs.push({ staff: +(c[1] || 1), sign: c[2], line: +c[3] });
+    for (const c of body.matchAll(/<clef(?: number="(\d)")?>\s*<sign>(\w+)<\/sign>(?:\s*<line>(\d)<\/line>)?(?:\s*<clef-octave-change>(-?\d)<\/clef-octave-change>)?/g)) {
+      part.clefs.push({ staff: +(c[1] || 1), sign: c[2], line: +(c[3] || 0), octave: +(c[4] || 0) });
+    }
+    // transposing instruments (bass guitar) are exported in written pitch
+    const tr = body.match(/<transpose>([\s\S]*?)<\/transpose>/);
+    const chromatic = tr ? +(tr[1].match(/<chromatic>(-?\d+)<\/chromatic>/)?.[1] || 0) + 12 * +(tr[1].match(/<octave-change>(-?\d+)<\/octave-change>/)?.[1] || 0) : 0;
+    const diatonic = tr ? +(tr[1].match(/<diatonic>(-?\d+)<\/diatonic>/)?.[1] || 0) + 7 * +(tr[1].match(/<octave-change>(-?\d+)<\/octave-change>/)?.[1] || 0) : 0;
+    part.transpose = chromatic;
+    part.tab = /<sign>TAB<\/sign>/.test(body);
     const b = body.match(/<beats>(\d+)<\/beats>\s*<beat-type>(\d+)<\/beat-type>/);
     if (b) [part.beats, part.beatType] = [+b[1], +b[2]];
     for (const nm of body.matchAll(/<note\b[^>]*>([\s\S]*?)<\/note>/g)) {
@@ -79,7 +87,7 @@ function parseMusicXml(xml) {
       const step = n.match(/<step>([A-G])<\/step>/)[1];
       const alter = +(n.match(/<alter>(-?\d+)<\/alter>/)?.[1] || 0);
       const octave = +n.match(/<octave>(-?\d+)<\/octave>/)[1];
-      const note = { pitch: 12 * (octave + 1) + STEP_SEMI[step] + alter, step: octave * 7 + LETTERS.indexOf(step), alter, color };
+      const note = { pitch: 12 * (octave + 1) + STEP_SEMI[step] + alter + chromatic, step: octave * 7 + LETTERS.indexOf(step) + diatonic, alter, color };
       if (/<chord\/>/.test(n)) events[events.length - 1].notes.push(note);
       else events.push({ rest: false, notes: [note] });
     }
@@ -99,7 +107,9 @@ function assertStaffMatches(actualEvents, expectedEvents, label) {
   });
 }
 
-const CLEF_SIGN = { treble: ["G", 2], bass: ["F", 4], alto: ["C", 3], tenor: ["C", 4] };
+// sign, line, octave change. Bass guitar is written an octave up in a plain bass clef.
+const CLEF_SIGN = { treble: ["G", 2, 0], bass: ["F", 4, 0], alto: ["C", 3, 0], tenor: ["C", 4, 0], guitar: ["G", 2, -1], bass8: ["F", 4, 0] };
+const INSTRUMENT_ID = { piano: "piano", guitar: "guitar-nylon", bass: "electric-bass" };
 
 test("MuseScore smoke tests", { skip: !available && `mscore not found at ${MSCORE}` }, async (t) => {
   install();
@@ -113,12 +123,18 @@ test("MuseScore smoke tests", { skip: !available && `mscore not found at ${MSCOR
     { name: "alto-accidentals", runs: [{ level: 23, seed: 11, answerStaff: true }, { opts: { accidentalRate: 0.4, keyFifths: 3, chordRate: 0.3, staves: [{ clef: "alto", low: 24, high: 32 }], durations: ["2", "4", "8"], measures: 4 }, seed: 12, answerStaff: true }] },
     { name: "tenor", runs: [{ level: 24, seed: 13 }] },
     { name: "transitions", runs: [{ level: 14, seed: 1, answerStaff: true }, { level: 4, seed: 2, answerStaff: true }, { level: 17, seed: 3 }, { level: 5, seed: 4, answerStaff: true }, { level: 7, seed: 5, answerStaff: true }] },
+    { name: "guitar-score-4-4-then-6-8", fixture: "guitar.mscx", runs: [{ level: 4, seed: 21 }, { level: 15, seed: 22 }] },
+    { name: "time-signature-churn", fixture: "guitar.mscx", runs: [{ level: 15, seed: 31, answerStaff: true }, { level: 6, seed: 32, answerStaff: true }, { level: 16, seed: 33 }, { level: 15, seed: 34 }, { level: 20, seed: 35, answerStaff: true }, { level: 15, seed: 36, answerStaff: true }] },
+    { name: "irregular-first-bar", fixture: "guitar-irregular-bar.mscx", runs: [{ level: 15, seed: 41 }] },
+    { name: "guitar-levels", fixture: "guitar.mscx", runs: [{ instrument: "guitar", level: 12, seed: 51, answerStaff: true }, { instrument: "guitar", level: 6, seed: 52, answerStaff: true, answerTab: true }] },
+    { name: "bass-after-guitar", fixture: "guitar.mscx", runs: [{ instrument: "guitar", level: 3, seed: 61, answerStaff: true, answerTab: true }, { instrument: "bass", level: 7, seed: 62, answerStaff: true, answerTab: true }] },
+    { name: "piano-after-bass", runs: [{ instrument: "bass", level: 2, seed: 71, answerStaff: true }, { level: 14, seed: 72, answerStaff: true }] },
     { name: "flash", runs: [{ level: 0, seed: 1 }, { flash: { clef: "bass", fifths: -1, note: { pitch: 46, tpc: 12, step: 20, alter: -1 } } }] },
   ];
 
   for (const sc of scenarios) {
     await t.test(sc.name, () => {
-      const { result, xml } = runScenario(sc.name, sc.runs);
+      const { result, xml } = runScenario(sc.name, sc.runs, {}, sc.fixture);
       const parts = parseMusicXml(xml);
       const last = sc.runs[sc.runs.length - 1];
       if (last.flash) {
@@ -140,17 +156,24 @@ test("MuseScore smoke tests", { skip: !available && `mscore not found at ${MSCOR
       assert.ok(main.fifths.every((f) => f === ex.keyFifths), `key ${main.fifths} vs ${ex.keyFifths}`);
       ex.staves.forEach((st, s) => {
         const clefs = main.clefs.filter((c) => c.staff === s + 1);
-        const [sign, line] = CLEF_SIGN[st.clef];
+        const [sign, line, octave] = CLEF_SIGN[st.clef];
         assert.ok(clefs.length > 0, `clef on staff ${s + 1}`);
         assert.equal(clefs[clefs.length - 1].sign, sign, `clef sign staff ${s + 1}`);
         assert.equal(clefs[clefs.length - 1].line, line, `clef line staff ${s + 1}`);
+        assert.equal(clefs[clefs.length - 1].octave, octave, `clef octave staff ${s + 1}`);
         assertStaffMatches(main.staves[s + 1], st.events, `${sc.name} staff ${s + 1}`);
       });
+      assert.equal(result.instruments[0], INSTRUMENT_ID[last.instrument || "piano"], "instrument");
+      if (last.instrument === "bass") assert.equal(main.transpose, -12, "bass guitar sounds an octave lower");
       if (last.answerStaff) {
         const answer = parts[1];
+        assert.equal(answer.tab, !!last.answerTab, "answer staff tablature");
         assert.ok(Object.values(answer.staves).flat().every((e) => e.rest), "answer staff empty");
         assert.equal(Object.keys(answer.staves).length, 1, "answer part has one staff");
       }
+      const barTicks = (1920 * ex.timeSig.num) / ex.timeSig.den;
+      assert.deepEqual(result.measureTicks, Array(ex.measures).fill(barTicks), "every bar has the time signature's length");
+      assert.equal(result.layoutBreaks, 0, "no leftover line/page breaks");
       // first onset coloured green
       const firstColored = Object.values(main.staves).flat().find((e) => !e.rest).notes[0];
       assert.equal(firstColored.color?.toLowerCase(), "#1a9e3f", "colour applied");
@@ -178,4 +201,35 @@ test("MuseScore plugin UI flows", { skip: !available && `mscore not found at ${M
   assert.deepEqual([result.flashAfterRight.correct, result.flashAfterRight.total], [1, 1]);
   assert.deepEqual([result.flashAfterWrong.correct, result.flashAfterWrong.total], [1, 2]);
   assert.match(result.flashResult, /1\/2 correct/);
+  const c = result.custom;
+  assert.ok(c, "custom flow ran");
+  assert.equal(c.accidentals, 15, "custom form starts from the Accidentals level");
+  assert.equal(c.selection, "PSmoke preset");
+  assert.ok(c.modelHasPreset, "saved preset listed in the exercise dropdown");
+  assert.equal(c.presetRate, 0.3, "selected preset drives the exercise");
+  assert.equal(c.title, "Smoke preset");
+  assert.equal(c.levelId, "preset:Smoke preset");
+  assert.deepEqual([c.afterDelete.selection, c.afterDelete.presets], ["L0", 0]);
+  const pr = c.prompt;
+  assert.equal(pr.promptAfterEnable, false, "no question when there is nothing unsaved");
+  assert.equal(pr.selectPrompt, "select", "asks before replacing unsaved changes");
+  assert.deepEqual([pr.afterKeep.selection, pr.afterKeep.acc], [pr.startSelection, 35], "Keep mine keeps exercise and settings");
+  assert.deepEqual([pr.afterReplace.selection, pr.afterReplace.acc, pr.afterReplace.dirty], ["L1", 0, false], "Replace loads the level");
+  assert.equal(pr.enablePrompt, "enable", "turning Custom on asks about earlier changes");
+  assert.equal(pr.keptWhileAsking, 40);
+  assert.equal(pr.afterEnableReplace, 0);
+  for (const [name, clef] of [["guitar", "guitar"], ["bass", "bass8"]]) {
+    const g = result[name];
+    assert.ok(g && g.fretted, `${name}: fretted instrument`);
+    assert.equal(g.afterNew.mode, "waiting", `${name}: wait mode started`);
+    assert.equal(g.afterNew.clef, clef);
+    assert.equal(g.afterWrong.index, 0, `${name}: wrong fret rejected`);
+    assert.ok(g.afterWrong.marks >= 2, `${name}: fretboard shows the wrong click and where the note is`);
+    assert.equal(g.afterPlay.mode, "idle", `${name}: exercise finished on the fretboard`);
+    assert.match(g.afterPlay.result, /Accuracy/);
+    assert.equal(g.afterPlay.level, `${name}:0`, `${name}: statistics keyed per instrument`);
+    assert.deepEqual([g.flash.correct, g.flash.total], [1, 1], `${name}: fretboard flash card`);
+    assert.equal(g.flash.clef, clef);
+    assert.ok(g.flash.marks >= 1);
+  }
 });

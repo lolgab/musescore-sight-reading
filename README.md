@@ -19,7 +19,7 @@ program you already use.
   - G, F, D and B♭ major/minor;
   - ledger lines, grand staff, accidentals, dyads and syncopation;
   - wide leaps, and alto and tenor clefs.
-- Custom mode to set each parameter yourself:
+- Custom mode to set each parameter yourself. It starts from the level or preset you have selected, and you can save your settings as named presets; they appear in the exercise list with a ★:
   - clef (treble, bass, grand staff, alto, tenor) and range in ledger lines;
   - any key, major or minor (harmonic minor with a raised 7th);
   - 9 time signatures and 1–64 measures;
@@ -34,6 +34,18 @@ program you already use.
 - **Memory mode**: study the music for N seconds, then play it with the notes hidden.
 - Listen, metronome and count-in use MuseScore's own playback. The tempo marking follows the level.
 - **Mastery gating**: three runs at ≥90 % suggest the next level; two runs under 60 % suggest going back.
+
+**Guitar and bass guitar**
+- Pick the instrument at the top of the window. The score becomes a classical guitar (treble clef with an 8 below) or an electric bass (written an octave up), and plays back with that sound.
+- Their own level ladders (20 for guitar, 17 for bass):
+  - open position string by string, then the whole first position;
+  - the keys these instruments read in (G, D, A minor, E minor; F, B♭, A, E for bass);
+  - 2nd, 5th, 7th and 9th position.
+- Custom settings choose a **position** and which **strings** to use instead of clef and ledger lines. Notes are always playable there; for example, no E♭ below the open low E.
+- **No MIDI needed:**
+  - click the notes on the on-screen **fretboard**; after a mistake it shows where the note is;
+  - or put "Your notes" on **tablature** and type fret numbers in MuseScore.
+- Flash cards: name the note, or **find it on the fretboard**, where the octave counts. Feedback shows every place on the neck where the note can be played.
 
 **Flash cards (note naming)**
 - Treble, bass, alto or tenor clef, or a random grand staff.
@@ -88,6 +100,8 @@ src/SightReadingTrainer/        the plugin folder that ships in the zip
   SightReadingTrainer.qml       UI and session logic
   lib/                          pure JS (QML ".pragma library") modules
     theory.js generator.js levels.js stats.js checker.js
+    presets.js                  custom settings form and saved presets
+    instruments.js              piano / guitar / bass: tuning, positions, fret lookup
     score.js                    writes exercises into MuseScore / reads input
   ui/                           small QML components
 tests/                          Node unit tests for lib/
@@ -107,7 +121,14 @@ How the smoke tests work:
 3. They check the exported MusicXML (pitches, spelling, clefs, keys, time signatures, colours).
 4. They also load the real plugin UI and drive the wait-mode and flash-card flows, simulating MIDI input.
 
-To try your working copy in MuseScore, symlink `src/SightReadingTrainer` into your plugins folder.
+To try your working copy in MuseScore, create a real `SightReadingTrainer` folder in your plugins folder and
+symlink the files inside it. MuseScore does not descend into a symlinked folder, so linking the folder itself
+makes the plugin invisible. Restart MuseScore afterwards; plugins are only scanned at startup.
+
+```sh
+P=~/Documents/MuseScore4/Plugins/SightReadingTrainer
+mkdir -p "$P" && ln -s "$PWD"/src/SightReadingTrainer/* "$P"/
+```
 
 ## Releases
 

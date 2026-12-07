@@ -11,6 +11,8 @@ import "lib/score.js" as ScoreIO
 import "lib/levels.js" as Levels
 import "lib/theory.js" as Theory
 import "lib/stats.js" as Stats
+import "lib/env.js" as Env
+import "lib/instruments.js" as Instruments
 
 MuseScore {
     title: "SRT smoke test"
@@ -47,7 +49,22 @@ MuseScore {
         resultFile.write(JSON.stringify(result));
     }
 
+    Settings {
+        id: smokePrefs
+        category: "SightReadingTrainerSmokeTest"
+    }
+
     function runUi(result) {
+        // isolated preferences: never touch the user's settings and stats,
+        // and start every run from the defaults ("" reads as unset)
+        Env.setSettingsCategory(smokePrefs.category);
+        var keys = ["stats", "presets", "level", "custom", "wait", "retry", "highlight", "tempo", "instrument", "answerTab"];
+        ["selection", "customForm", "customBase"].forEach(function (k) {
+            keys.push(k, k + ".guitar", k + ".bass");
+        });
+        for (var ki = 0; ki < keys.length; ki++) {
+            smokePrefs.setValue(keys[ki], "");
+        }
         var comp = Qt.createComponent("SightReadingTrainer.qml");
         checkpoint(result, "component");
         result.componentStatus = comp.status;
@@ -114,7 +131,94 @@ MuseScore {
             result.flashResult = p.resultText;
         }
         result.weakest = Stats.weakest(p.stats, 3);
+        // custom settings start from the selected level, save as a preset, delete
+        var accIndex = -1;
+        for (var li = 0; li < Levels.count(); li++) {
+            if (Levels.get(li).name === "Accidentals") {
+                accIndex = li;
+            }
+        }
+        p.select("L" + accIndex);
+        p.setCustomMode(true);
+        var custom = { accidentals: p.customForm.accidentals };
+        p.setCustom("accidentals", 30);
+        p.saveCustomAs("Smoke preset");
+        custom.selection = p.selection;
+        custom.modelHasPreset = p.selectionModel().some(function (e) { return e.value === "P" + "Smoke preset"; });
+        p.setCustomMode(false);
+        custom.presetRate = p.currentOptions().accidentalRate;
+        custom.title = p.exerciseTitle();
+        custom.levelId = p.levelId();
+        p.deleteSelectedPreset();
+        custom.afterDelete = { selection: p.selection, presets: p.savedPresets.length };
+        // unsaved custom changes: ask before replacing them
+        p.setCustomMode(true);
+        var prompt = { startSelection: p.selection, promptAfterEnable: p.replacePrompt !== null };
+        p.setCustom("accidentals", 35);
+        p.select("L1");
+        prompt.selectPrompt = p.replacePrompt ? p.replacePrompt.kind : null;
+        p.answerReplacePrompt(false);
+        prompt.afterKeep = { selection: p.selection, acc: p.customForm.accidentals };
+        p.select("L1");
+        p.answerReplacePrompt(true);
+        prompt.afterReplace = { selection: p.selection, acc: p.customForm.accidentals, dirty: p.customDirty() };
+        p.setCustom("accidentals", 40);
+        p.setCustomMode(false);
+        p.setCustomMode(true);
+        prompt.enablePrompt = p.replacePrompt ? p.replacePrompt.kind : null;
+        prompt.keptWhileAsking = p.customForm.accidentals;
+        p.answerReplacePrompt(true);
+        prompt.afterEnableReplace = p.customForm.accidentals;
+        p.setCustomMode(false);
+        custom.prompt = prompt;
+        result.custom = custom;
+        checkpoint(result, "custom");
+        result.guitar = playFretted(p, "guitar");
+        checkpoint(result, "guitar");
+        result.bass = playFretted(p, "bass");
+        checkpoint(result, "bass");
+        p.setInstrument("piano");
         p.destroy();
+    }
+
+    // Switch instrument, play a whole exercise on the plugin's fretboard
+    // (one wrong click first), then answer one fretboard flash card.
+    function playFretted(p, instrument) {
+        var out = {};
+        p.setInstrument(instrument);
+        out.fretted = p.fretted;
+        out.title = p.exerciseTitle();
+        p.newExercise();
+        if (p.pendingAction !== null) {
+            p.confirmPending(true);
+        }
+        out.afterNew = { mode: p.mode, onsets: p.onsetList.length, answerStaff: p.answerStaff, clef: p.exercise ? p.exercise.staves[0].clef : null };
+        if (p.mode !== "waiting") {
+            return out;
+        }
+        var first = p.onsetList[0].notes[0].pitch;
+        var wrong = Instruments.fretPositions(instrument, first + 1, 15)[0];
+        p.answerFromPanel(wrong.string, wrong.fret, first + 1);
+        out.afterWrong = { index: p.session.index, marks: p.panelMarks.length, status: p.statusText };
+        var clicks = 0;
+        for (var i = 0; i < p.onsetList.length && p.mode === "waiting"; i++) {
+            var notes = p.onsetList[i].notes;
+            for (var k = 0; k < notes.length; k++) {
+                var spot = Instruments.fretPositions(instrument, notes[k].pitch, 15)[0];
+                p.answerFromPanel(spot.string, spot.fret, notes[k].pitch);
+                clicks++;
+            }
+        }
+        out.afterPlay = { mode: p.mode, result: p.resultText, clicks: clicks, level: p.stats.sessions[p.stats.sessions.length - 1].level };
+        p.startFlash();
+        if (p.flashCard) {
+            var target = p.flashCard.note.pitch;
+            var at = Instruments.fretPositions(instrument, target, 15)[0];
+            p.answerFretboard(at.string, at.fret, target);
+            out.flash = { correct: p.flashCorrect, total: p.flashTotal, marks: p.panelMarks.length, clef: p.flashCard.clef };
+            p.finishFlash(false);
+        }
+        return out;
     }
 
     function enterChord(pitches) {
@@ -156,14 +260,17 @@ MuseScore {
             var exercise = null;
             for (var i = 0; i < scenario.runs.length; i++) {
                 var run = scenario.runs[i];
-                var opts = run.level !== undefined ? Levels.get(run.level).opts : run.opts;
+                var opts = run.level !== undefined ? Levels.get(run.level, run.instrument).opts : run.opts;
                 curScore.startCmd("smoke " + i);
                 if (run.flash) {
                     exercise = null;
                     ScoreIO.writeFlashCard(ms, run.flash.clef, run.flash.fifths, run.flash.note, { tempo: 60 });
                 } else {
                     exercise = Gen.generate(opts, seeded(run.seed || 1));
-                    ScoreIO.writeExercise(ms, exercise, { tempo: run.tempo || 72, answerStaff: !!run.answerStaff, title: "Smoke " + i });
+                    ScoreIO.writeExercise(ms, exercise, {
+                        tempo: run.tempo || 72, answerStaff: !!run.answerStaff, title: "Smoke " + i,
+                        instrument: run.instrument || "piano", answerTab: !!run.answerTab
+                    });
                 }
                 curScore.endCmd();
                 result.steps.push({ nstaves: curScore.nstaves, nmeasures: curScore.nmeasures, parts: curScore.parts.length });
@@ -178,6 +285,20 @@ MuseScore {
                 var chord = ScoreIO.chordAt(ms, 0, result.onsets[0].tick);
                 result.firstChordColor = chord ? String(chord.notes[0].color) : null;
                 result.isPractice = ScoreIO.isPracticeScore(curScore);
+                result.instruments = [];
+                for (var pi = 0; pi < curScore.parts.length; pi++) {
+                    result.instruments.push(curScore.parts[pi].instrumentId);
+                }
+                result.measureTicks = [];
+                result.layoutBreaks = 0;
+                for (var mm = curScore.firstMeasure; mm; mm = mm.nextMeasure) {
+                    result.measureTicks.push(mm.ticks.ticks);
+                    for (var me = 0; me < mm.elements.length; me++) {
+                        if (mm.elements[me].type === Element.LAYOUT_BREAK) {
+                            result.layoutBreaks++;
+                        }
+                    }
+                }
             }
             result.ok = true;
         } catch (e) {

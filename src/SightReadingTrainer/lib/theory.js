@@ -25,7 +25,10 @@ var CLEFS = {
     treble: { name: "Treble", bottomLine: 30, topLine: 38, middle: 34 }, // E4..F5
     bass: { name: "Bass", bottomLine: 18, topLine: 26, middle: 22 },     // G2..A3
     alto: { name: "Alto", bottomLine: 24, topLine: 32, middle: 28 },     // F3..G4
-    tenor: { name: "Tenor", bottomLine: 22, topLine: 30, middle: 26 }    // D3..E4
+    tenor: { name: "Tenor", bottomLine: 22, topLine: 30, middle: 26 },   // D3..E4
+    // octave clefs (guitar, bass guitar): lines in sounding pitch
+    guitar: { name: "Treble 8vb", bottomLine: 23, topLine: 31, middle: 27 }, // E3..F4
+    bass8: { name: "Bass 8vb", bottomLine: 11, topLine: 19, middle: 15 }     // G1..A2
 };
 
 // Major keys by number of fifths (-7..7) and their relative minors.
