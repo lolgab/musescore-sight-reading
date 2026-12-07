@@ -27,7 +27,7 @@ MuseScore {
     title: "Sight Reading Trainer"
     description: "Generates graded sight-reading exercises and note flash cards, checks what you play on a MIDI keyboard and tracks your progress."
     // x-release-please-start-version
-    version: "0.0.0"
+    version: "0.1.0"
     // x-release-please-end
     pluginType: "dialog"
     requiresScore: true
