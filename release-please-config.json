@@ -6,7 +6,10 @@
       "package-name": "musescore-sight-reading",
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
-      "extra-files": ["src/SightReadingTrainer/SightReadingTrainer.qml"]
+      "extra-files": [
+        "src/SightReadingTrainer/SightReadingTrainer.qml"
+      ],
+      "initial-version": "0.1.0"
     }
   }
 }
