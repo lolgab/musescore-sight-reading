@@ -12,6 +12,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadQmlJs } from "../qmljs-loader.mjs";
+
+const Instruments = loadQmlJs("instruments.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -88,6 +91,8 @@ function parseMusicXml(xml) {
       const alter = +(n.match(/<alter>(-?\d+)<\/alter>/)?.[1] || 0);
       const octave = +n.match(/<octave>(-?\d+)<\/octave>/)[1];
       const note = { pitch: 12 * (octave + 1) + STEP_SEMI[step] + alter + chromatic, step: octave * 7 + LETTERS.indexOf(step) + diatonic, alter, color };
+      const string = n.match(/<string>(\d+)<\/string>/);
+      if (string) [note.string, note.fret] = [+string[1], +n.match(/<fret>(\d+)<\/fret>/)[1]];
       if (/<chord\/>/.test(n)) events[events.length - 1].notes.push(note);
       else events.push({ rest: false, notes: [note] });
     }
@@ -129,6 +134,12 @@ test("MuseScore smoke tests", { skip: !available && `mscore not found at ${MSCOR
     { name: "guitar-levels", fixture: "guitar.mscx", runs: [{ instrument: "guitar", level: 12, seed: 51, answerStaff: true }, { instrument: "guitar", level: 6, seed: 52, answerStaff: true, answerTab: true }] },
     { name: "bass-after-guitar", fixture: "guitar.mscx", runs: [{ instrument: "guitar", level: 3, seed: 61, answerStaff: true, answerTab: true }, { instrument: "bass", level: 7, seed: 62, answerStaff: true, answerTab: true }] },
     { name: "piano-after-bass", runs: [{ instrument: "bass", level: 2, seed: 71, answerStaff: true }, { level: 14, seed: 72, answerStaff: true }] },
+    // rhythm-only drills: every note value from whole to 16th, many rests
+    { name: "rhythm-drills", fixture: "guitar.mscx", runs: [{ level: 27, seed: 81, answerStaff: true }, { instrument: "bass", level: 19, seed: 82 }, { instrument: "guitar", level: 22, seed: 83, answerStaff: true, answerTab: true }] },
+    // notes and tablature together: a linked tab staff fingered in the position
+    { name: "guitar-with-tab", fixture: "guitar.mscx", runs: [{ instrument: "guitar", level: 12, seed: 91, withTab: true, answerStaff: true, answerTab: true }] },
+    { name: "tab-on-off-on", fixture: "guitar.mscx", runs: [{ instrument: "guitar", level: 3, seed: 92, withTab: true }, { instrument: "guitar", level: 5, seed: 93, answerStaff: true }, { instrument: "guitar", level: 13, seed: 94, withTab: true, answerStaff: true }, { instrument: "guitar", level: 14, seed: 95, withTab: true }] },
+    { name: "bass-with-tab", fixture: "guitar.mscx", runs: [{ instrument: "guitar", level: 4, seed: 96, withTab: true, answerStaff: true }, { instrument: "bass", level: 9, seed: 97, withTab: true, answerStaff: true }] },
     { name: "flash", runs: [{ level: 0, seed: 1 }, { flash: { clef: "bass", fifths: -1, note: { pitch: 46, tpc: 12, step: 20, alter: -1 } } }] },
   ];
 
@@ -164,6 +175,22 @@ test("MuseScore smoke tests", { skip: !available && `mscore not found at ${MSCOR
         assertStaffMatches(main.staves[s + 1], st.events, `${sc.name} staff ${s + 1}`);
       });
       assert.equal(result.instruments[0], INSTRUMENT_ID[last.instrument || "piano"], "instrument");
+      const tabStaff = ex.staves.length + 1;
+      if (last.withTab) {
+        const st = ex.staves[0];
+        const clefs = main.clefs.filter((c) => c.staff === tabStaff);
+        assert.equal(clefs[clefs.length - 1]?.sign, "TAB", "tablature clef");
+        assertStaffMatches(main.staves[tabStaff], st.events, `${sc.name} tablature`);
+        const frets = Instruments.positionFrets(st.position);
+        for (const ev of main.staves[tabStaff]) for (const n of ev.notes) {
+          assert.equal(Instruments.pitchAt(last.instrument, n.string, n.fret), n.pitch, `string ${n.string} fret ${n.fret} plays ${n.pitch}`);
+          assert.ok(n.fret >= frets.low - 1 && n.fret <= frets.high + 1, `fret ${n.fret} in position ${st.position}`);
+        }
+        assert.equal(Object.keys(main.staves).length, ex.staves.length + 1, "notes and tablature only");
+      } else {
+        assert.ok(!main.clefs.some((c) => c.sign === "TAB"), "no tablature under the notes");
+        assert.equal(Object.keys(main.staves).length, ex.staves.length, "no extra staff");
+      }
       if (last.instrument === "bass") assert.equal(main.transpose, -12, "bass guitar sounds an octave lower");
       if (last.answerStaff) {
         const answer = parts[1];
@@ -218,6 +245,9 @@ test("MuseScore plugin UI flows", { skip: !available && `mscore not found at ${M
   assert.equal(pr.enablePrompt, "enable", "turning Custom on asks about earlier changes");
   assert.equal(pr.keptWhileAsking, 40);
   assert.equal(pr.afterEnableReplace, 0);
+  assert.deepEqual(result.reopen.before, { instrument: "bass", selection: "L1", title: "Custom exercise", position: 3 });
+  assert.deepEqual(result.reopen.after, result.reopen.before, "reopening the plugin keeps the last settings");
+  assert.deepEqual(result.keepGoing, { model: false, playing: null }, "keep going off: playback model not loaded");
   for (const [name, clef] of [["guitar", "guitar"], ["bass", "bass8"]]) {
     const g = result[name];
     assert.ok(g && g.fretted, `${name}: fretted instrument`);

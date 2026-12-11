@@ -100,6 +100,25 @@ var BASS_LEVELS = [
     { name: "Seventh position, E major", tempo: 76, opts: { staves: [bpos(7)], keyFifths: 4, durations: ["4", "8"], maxInterval: 5, restRate: 0.15, measures: 8 } }
 ];
 
+// Rhythm-only drills: one repeated note (the staff's middle line, an open
+// string on guitar and bass) so all the reading goes into note values and
+// rests. They sit after the ladder, never in its recommendations, and are
+// played along with playback: wait mode checks pitch, not timing.
+function rhythmLevels(staff, step) {
+    function level(name, tempo, durations, restRate) {
+        return { name: name, tempo: tempo, rhythm: true, opts: { staves: [staff], noteSet: [step], durations: durations, restRate: restRate, measures: 8 } };
+    }
+    return [
+        level("Rhythm only: whole to quarter, rests", 72, ["1", "2", "4"], 0.3),
+        level("Rhythm only: dotted values and eighths", 66, ["2.", "2", "4.", "4", "8"], 0.3),
+        level("Rhythm only: every note value", 60, ["1", "2.", "2", "4.", "4", "8.", "8", "16"], 0.35)
+    ];
+}
+
+LEVELS = LEVELS.concat(rhythmLevels(TREBLE_STAFF, 34));              // B4
+GUITAR_LEVELS = GUITAR_LEVELS.concat(rhythmLevels(gpos(1), 27));     // B3, open 2nd string
+BASS_LEVELS = BASS_LEVELS.concat(rhythmLevels(bpos(1), 15));         // D2, open 3rd string
+
 function listFor(instrument) {
     if (instrument === "guitar") {
         return GUITAR_LEVELS;
@@ -142,6 +161,10 @@ function statsId(index, instrument) {
 function recommend(levelIndex, recentAccuracies, threshold, window, instrument) {
     threshold = threshold || 0.9;
     window = window || 3;
+    var list = listFor(instrument);
+    if (list[levelIndex] && list[levelIndex].rhythm) {
+        return { action: "stay", level: levelIndex };
+    }
     var n = recentAccuracies.length;
     if (n >= window) {
         var ok = true;
@@ -150,7 +173,7 @@ function recommend(levelIndex, recentAccuracies, threshold, window, instrument) 
                 ok = false;
             }
         }
-        if (ok && levelIndex < listFor(instrument).length - 1) {
+        if (ok && levelIndex < list.length - 1 && !list[levelIndex + 1].rhythm) {
             return { action: "advance", level: levelIndex + 1 };
         }
     }

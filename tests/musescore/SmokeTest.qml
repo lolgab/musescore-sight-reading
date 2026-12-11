@@ -58,13 +58,15 @@ MuseScore {
         // isolated preferences: never touch the user's settings and stats,
         // and start every run from the defaults ("" reads as unset)
         Env.setSettingsCategory(smokePrefs.category);
-        var keys = ["stats", "presets", "level", "custom", "wait", "retry", "highlight", "tempo", "instrument", "answerTab"];
+        var keys = ["stats", "presets", "level", "custom", "wait", "retry", "highlight", "tempo", "instrument", "answerTab", "withTab", "keepGoing", "repeatCount", "repeatStep"];
         ["selection", "customForm", "customBase"].forEach(function (k) {
             keys.push(k, k + ".guitar", k + ".bass");
         });
         for (var ki = 0; ki < keys.length; ki++) {
             smokePrefs.setValue(keys[ki], "");
         }
+        // "Check my notes" is off by default; these flows play along
+        smokePrefs.setValue("wait", true);
         var comp = Qt.createComponent("SightReadingTrainer.qml");
         checkpoint(result, "component");
         result.componentStatus = comp.status;
@@ -177,8 +179,27 @@ MuseScore {
         checkpoint(result, "guitar");
         result.bass = playFretted(p, "bass");
         checkpoint(result, "bass");
+        // closing and reopening the plugin brings back the last settings
+        p.select("L1");
+        p.setCustomMode(true);
+        p.setCustom("position", 3);
+        var reopen = { before: reopenState(p) };
+        p.destroy();
+        p = comp.createObject(smokeRoot);
+        reopen.after = reopenState(p);
+        result.reopen = reopen;
+        checkpoint(result, "reopen");
+        // "Keep going" is off by default and never touches MuseScore's
+        // playback toolbar model then (headless mscore has no playback and
+        // crashes when the model loads)
+        result.keepGoing = { model: p.playbackModel !== null, playing: p.isPlaying() };
+        p.setCustomMode(false);
         p.setInstrument("piano");
         p.destroy();
+    }
+
+    function reopenState(p) {
+        return { instrument: p.instrument, selection: p.selection, title: p.exerciseTitle(), position: p.customForm.position };
     }
 
     // Switch instrument, play a whole exercise on the plugin's fretboard
@@ -269,7 +290,8 @@ MuseScore {
                     exercise = Gen.generate(opts, seeded(run.seed || 1));
                     ScoreIO.writeExercise(ms, exercise, {
                         tempo: run.tempo || 72, answerStaff: !!run.answerStaff, title: "Smoke " + i,
-                        instrument: run.instrument || "piano", answerTab: !!run.answerTab
+                        instrument: run.instrument || "piano", answerTab: !!run.answerTab,
+                        withTab: !!run.withTab
                     });
                 }
                 curScore.endCmd();

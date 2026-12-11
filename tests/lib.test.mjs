@@ -9,6 +9,7 @@ const Stats = loadQmlJs("stats.js");
 const Checker = loadQmlJs("checker.js");
 const Presets = loadQmlJs("presets.js");
 const Instruments = loadQmlJs("instruments.js");
+const Playback = loadQmlJs("playback.js");
 
 test("theory: midi pitch and tpc", () => {
   assert.equal(Theory.midiPitch(28, 0), 60); // C4
@@ -283,6 +284,42 @@ test("instruments: guitar and bass exercises stay playable in their position", (
   assert.equal(Levels.statsId(3, "guitar"), "guitar:3");
 });
 
+test("instruments: tablature fingering follows the exercise's position", () => {
+  const plain = (x) => JSON.parse(JSON.stringify(x));
+  // E4 in V position: 5th fret on the 2nd string, not the open 1st string
+  assert.deepEqual(plain(Instruments.fingerChord("guitar", [64], 5, [1, 2, 3, 4, 5, 6])), [{ string: 2, fret: 5 }]);
+  assert.deepEqual(plain(Instruments.fingerChord("guitar", [64], 1, [1, 2, 3, 4, 5, 6])), [{ string: 1, fret: 0 }]);
+  // only strings 3-4 allowed: E4 lands on the 3rd string
+  assert.deepEqual(plain(Instruments.fingerChord("guitar", [64], 7, [3, 4])), [{ string: 3, fret: 9 }]);
+  // a dyad never shares a string
+  const dyad = plain(Instruments.fingerChord("guitar", [57, 60], 5, [1, 2, 3, 4, 5, 6]));
+  assert.notEqual(dyad[0].string, dyad[1].string);
+  dyad.forEach((s, i) => assert.equal(Instruments.pitchAt("guitar", s.string, s.fret), [57, 60][i]));
+  // out of reach: null
+  assert.deepEqual(plain(Instruments.fingerChord("bass", [20], 1, [1, 2, 3, 4])), [null]);
+  // every guitar and bass level: fingered notes play the right pitch, in position
+  for (const inst of ["guitar", "bass"]) {
+    for (let i = 0; i < Levels.count(inst); i++) {
+      for (let seed = 1; seed <= 10; seed++) {
+      const ex = Gen.generate(Levels.get(i, inst).opts, seededMath(seed * 17 + i));
+      const st = ex.staves[0];
+      assert.ok(st.position >= 1, `${inst} level ${i + 1} keeps its position`);
+      const frets = Instruments.positionFrets(st.position);
+      for (const ev of st.events) {
+        if (ev.rest) continue;
+        const spots = Instruments.fingerChord(inst, ev.notes.map((n) => n.pitch), st.position, st.strings);
+        spots.forEach((s, k) => {
+          assert.ok(s, `${inst} level ${i + 1}: ${ev.notes.map((n) => n.pitch)} playable`);
+          assert.equal(Instruments.pitchAt(inst, s.string, s.fret), ev.notes[k].pitch);
+          // a one-fret stretch reaches the notes between two strings
+          assert.ok(s.fret >= frets.low - 1 && s.fret <= frets.high + 1, `${inst} level ${i + 1}: fret ${s.fret} outside position ${st.position}`);
+        });
+      }
+      }
+    }
+  }
+});
+
 test("presets: guitar custom form edits position and strings", () => {
   const form = Presets.fromLevel(Levels.get(0, "guitar"), "guitar");
   assert.deepEqual([...form.strings], [1, 2]);
@@ -297,4 +334,117 @@ test("presets: guitar custom form edits position and strings", () => {
   const list = Presets.upsert(Presets.upsert([], "Piano one", Presets.fromLevel(Levels.get(0))), "Guitar one", form);
   assert.deepEqual([...Presets.forInstrument(list, "guitar").map((p) => p.name)], ["Guitar one"]);
   assert.deepEqual([...Presets.forInstrument(list, "piano").map((p) => p.name)], ["Piano one"]);
+});
+
+test("generator: rests never follow each other", () => {
+  const lists = [Levels.count("piano"), Levels.count("guitar"), Levels.count("bass")];
+  ["piano", "guitar", "bass"].forEach((inst, k) => {
+    for (let i = 0; i < lists[k]; i++) {
+      const opts = Levels.get(i, inst).opts;
+      for (let seed = 1; seed <= 10; seed++) {
+        for (const st of Gen.generate(opts, seededMath(seed * 13 + i)).staves) {
+          st.events.forEach((ev, j) => {
+            if (j > 0) assert.ok(!(ev.rest && st.events[j - 1].rest), `${inst} level ${i + 1} seed ${seed}: two rests in a row at event ${j}`);
+          });
+        }
+      }
+    }
+  });
+});
+
+test("levels: rhythm-only drills repeat one note through every note value", () => {
+  for (const [inst, pitch] of [["piano", 71], ["guitar", 59], ["bass", 38]]) {
+    const drills = [];
+    for (let i = 0; i < Levels.count(inst); i++) if (Levels.get(i, inst).rhythm) drills.push(i);
+    assert.equal(drills.length, 3, `${inst} has rhythm drills`);
+    assert.equal(drills[0], Levels.count(inst) - 3, `${inst}: drills come after the ladder`);
+    const last = Levels.get(drills[2], inst);
+    const seen = new Set();
+    let rests = 0;
+    let notes = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      for (const ev of Gen.generate(last.opts, seededMath(seed)).staves[0].events) {
+        seen.add(ev.duration);
+        if (ev.rest) rests++;
+        else {
+          notes++;
+          assert.deepEqual([...ev.notes.map((n) => n.pitch)], [pitch], `${inst}: always the same note`);
+        }
+      }
+    }
+    assert.deepEqual([...seen].sort(), ["1", "16", "2", "2.", "4", "4.", "8", "8."], `${inst}: every note value`);
+    assert.ok(rests / (rests + notes) > 0.2, `${inst}: plenty of rests`);
+    // never part of the ladder's suggestions
+    assert.equal(Levels.recommend(drills[0] - 1, [1, 1, 1], 0.9, 3, inst).action, "stay");
+    assert.equal(Levels.recommend(drills[1], [1, 1, 1], 0.9, 3, inst).action, "stay");
+    assert.equal(Levels.recommend(drills[1], [0.1, 0.1], 0.9, 3, inst).action, "stay");
+    // custom settings keep the single note until the range is edited
+    const form = Presets.fromLevel(last, inst);
+    assert.deepEqual([...Presets.toOptions(form).noteSet], [...last.opts.noteSet]);
+    const field = inst === "piano" ? "ledgers" : "position";
+    assert.equal(Presets.toOptions(Presets.withField(form, field, 2)).noteSet, null);
+  }
+});
+
+test("playback: notices the end of playback, not a stop halfway", () => {
+  // feed readings every 150 ms; returns the indices where the end was seen
+  const run = (readings) => {
+    const w = Playback.watcher();
+    const ends = [];
+    readings.forEach(([playing, pos], i) => { if (Playback.update(w, playing, pos, i * 150)) ends.push(i); });
+    return ends;
+  };
+  const ramp = (from, to, playing = true) => Array.from({ length: 20 }, (_, i) => [playing, from + ((to - from) * i) / 19]);
+  // played to the end, MuseScore stops and goes back to the start
+  assert.deepEqual(run([...ramp(0, 0.97), [false, 0], [false, 0], [false, 0]]), [20]);
+  // ... or stays at the end
+  assert.deepEqual(run([...ramp(0, 0.99), [false, 1], [false, 1]]), [20]);
+  // stopped or paused halfway: no new exercise
+  assert.deepEqual(run([...ramp(0, 0.5), [false, 0.5], [false, 0.5], [false, 0]]), []);
+  // clicking notes moves the position but nothing plays
+  assert.deepEqual(run([[false, 0], [false, 0.4], [false, 0.99], [false, 0.99], [false, 0.99], [false, 0.99]]), []);
+  // played again after the end: noticed again
+  assert.deepEqual(run([...ramp(0, 0.98), [false, 0], ...ramp(0, 0.98), [false, 0]]), [20, 41]);
+
+  // without the playing state: the position alone
+  const still = Array.from({ length: 5 }, () => [null, 1]);
+  assert.deepEqual(run([...ramp(0, 1, null), ...still]), [21]);
+  assert.deepEqual(run([...ramp(0, 0.97, null), [null, 0], [null, 0]]), [20]);
+  assert.deepEqual(run([...ramp(0, 0.6, null), [null, 0.6], [null, 0.6], [null, 0.6], [null, 0.6]]), []);
+});
+
+test("playback: the next round starts at the last barline, not after the silent tail", () => {
+  // 8 bars of 4/4 at 60 BPM: 32 s of music, then MuseScore's 3 s tail
+  const secs = Playback.musicSeconds(32, 60, 1);
+  assert.equal(secs, 32);
+  assert.equal(Playback.musicSeconds(32, 120, 1), 16);
+  assert.equal(Playback.musicSeconds(32, 60, 0.5), 64, "half speed takes twice as long");
+  const endAt = Playback.endPosition(secs);
+  assert.ok(endAt > 31.9 / 35 && endAt < 32 / 35, `${endAt}`);
+  assert.equal(Playback.endPosition(0), null);
+  const w = Playback.watcher();
+  const fired = [];
+  let i = 0;
+  const feed = (playing, sec) => { if (Playback.update(w, playing, sec / 35, i++ * 50, endAt)) fired.push(sec); };
+  for (let sec = 0; sec <= 32.5; sec += 0.05) feed(true, sec);
+  // the stop that follows and MuseScore's own end do not count again
+  feed(false, 32.5);
+  feed(false, 0);
+  assert.equal(fired.length, 1);
+  assert.ok(fired[0] >= 31.95 && fired[0] <= 32.01, `fired at ${fired[0]} s`);
+  // played again: fires again
+  for (let sec = 0; sec <= 32.5; sec += 0.05) feed(true, sec);
+  assert.equal(fired.length, 2);
+  // stopped halfway: nothing
+  const v = Playback.watcher();
+  let n = 0;
+  for (let sec = 0; sec <= 16; sec += 0.05) n += Playback.update(v, true, sec / 35, sec * 1000, endAt) ? 1 : 0;
+  n += Playback.update(v, false, 16 / 35, 17000, endAt) ? 1 : 0;
+  assert.equal(n, 0);
+});
+
+test("playback: rounds speed up by a fixed step within 20..240 BPM", () => {
+  assert.deepEqual([1, 2, 3, 4].map((r) => Playback.roundTempo(60, 4, r)), [60, 64, 68, 72]);
+  assert.equal(Playback.roundTempo(236, 10, 3), 240);
+  assert.equal(Playback.roundTempo(80, 0, 5), 80);
 });

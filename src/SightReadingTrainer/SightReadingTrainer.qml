@@ -21,6 +21,7 @@ import "lib/score.js" as ScoreIO
 import "lib/presets.js" as Presets
 import "lib/env.js" as Env
 import "lib/instruments.js" as Instruments
+import "lib/playback.js" as Playback
 import "ui"
 
 MuseScore {
@@ -41,6 +42,7 @@ MuseScore {
     // ---------------------------------------------------------------- state
     property var stats: Stats.empty()
     property var exercise: null
+    property bool rhythmOnly: false       // one repeated note: no per-note statistics
     property var onsetList: []
     property var session: null
     property int exerciseStaves: 0
@@ -77,6 +79,13 @@ MuseScore {
 
     // on-screen fretboard input
     property var panelMarks: []
+    // MuseScore's playback toolbar model: the only way to see where playback is
+    property var playbackModel: null
+    property var endWatch: Playback.watcher()
+    // Keep going: round of the current exercise (1-based), its first and current tempo
+    property int round: 1
+    property int roundBase: 60
+    property int playTempo: 60
     property int panelPartialTick: -1
 
     // flash cards
@@ -116,13 +125,23 @@ MuseScore {
     readonly property var durationLabels: ["𝅝", "𝅗𝅥.", "𝅗𝅥", "♩.", "♩", "♪.", "♪", "𝅘𝅥𝅯"]
 
     // --------------------------------------------------------- persistence
+    // No `category:` binding: the property initializers below read their
+    // preferences before that binding is applied, so they would read the
+    // top-level group and every setting would open at its default.
     Settings {
         id: prefs
-        category: Env.settingsCategory()
+    }
+
+    function store() {
+        var category = Env.settingsCategory();
+        if (prefs.category !== category) {
+            prefs.category = category;
+        }
+        return prefs;
     }
 
     function pref(key, fallback) {
-        var v = prefs.value(key, fallback);
+        var v = store().value(key, fallback);
         if (v === undefined || v === null || v === "") {
             return fallback;
         }
@@ -136,7 +155,7 @@ MuseScore {
     }
 
     function setPref(key, value) {
-        prefs.setValue(key, value);
+        store().setValue(key, value);
     }
 
     // Per-instrument preference key (piano keeps the original names).
@@ -408,13 +427,18 @@ MuseScore {
             var layout = edit(qsTr("New sight-reading exercise"), function () {
                 return ScoreIO.writeExercise(ms(), ex, {
                     tempo: tempoControl.currentValue, answerStaff: useAnswer, title: title,
-                    instrument: root.instrument, answerTab: root.fretted && answerOnTab.checked
+                    instrument: root.instrument, answerTab: root.fretted && answerOnTab.checked,
+                    withTab: root.fretted && withTab.checked
                 });
             });
             if (!layout) {
                 return;
             }
             exercise = ex;
+            round = 1;
+            roundBase = tempoControl.currentValue;
+            playTempo = tempoControl.currentValue;
+            rhythmOnly = !!opts.noteSet && opts.noteSet.length === 1;
             onsetList = Gen.onsets(ex);
             exerciseStaves = layout.exerciseStaves;
             answerStaff = layout.answerStaff;
@@ -434,9 +458,11 @@ MuseScore {
 
     function applyTempo() {
         setPref("tempo", tempoControl.currentValue);
+        roundBase = tempoControl.currentValue;
+        playTempo = Playback.roundTempo(roundBase, repeatStep.currentValue, round);
         if (exercise && curScore && ScoreIO.isPracticeScore(curScore)) {
             edit(qsTr("Change tempo"), function () {
-                ScoreIO.addTempo(ms(), tempoControl.currentValue);
+                ScoreIO.addTempo(ms(), root.playTempo);
             });
         }
     }
@@ -537,7 +563,7 @@ MuseScore {
         }
         var onset = onsetList[r.index];
         var ok = r.status === "correct";
-        if (firstTry || !ok) {
+        if ((firstTry || !ok) && !rhythmOnly) {
             var answered = pitchesText(entered.pitches);
             for (var i = 0; i < onset.notes.length; i++) {
                 Stats.recordAnswer(stats, noteStatKey(onset.notes[i]), ok, session.reactionMs[session.reactionMs.length - 1] || 0, answered);
@@ -820,6 +846,73 @@ MuseScore {
     }
 
     // ------------------------------------------------------------- polling
+    // ------------------------------------------------------ keep going
+    function ensurePlaybackModel() {
+        if (playbackModel) {
+            return true;
+        }
+        try {
+            playbackModel = Qt.createQmlObject("import MuseScore.Playback\nPlaybackToolBarModel {}", root, "playbackModel");
+            playbackModel.load();
+        } catch (e) {
+            console.warn("Sight Reading Trainer: no playback position: " + e);
+            playbackModel = null;
+        }
+        return playbackModel !== null;
+    }
+
+    // true/false from the Play button's icon (Pause while playing), null if unknown
+    function isPlaying() {
+        var items = playbackModel && typeof IconCode !== "undefined" && IconCode.PAUSE !== undefined ? playbackModel.items : null;
+        for (var i = 0; items && i < items.length; i++) {
+            if (items[i] && items[i].code === "play") {
+                return items[i].icon === IconCode.PAUSE;
+            }
+        }
+        return null;
+    }
+
+    // Position (0..1) of the exercise's last barline in MuseScore's playback,
+    // which goes on for a few silent seconds after it.
+    function musicEnd() {
+        if (!exercise || !playbackModel) {
+            return null;
+        }
+        var quarters = exercise.measures * exercise.measureTicks / Gen.TICKS_QUARTER;
+        return Playback.endPosition(Playback.musicSeconds(quarters, playTempo, playbackModel.tempoMultiplier));
+    }
+
+    // Playback reached the last barline: play the exercise again, faster,
+    // or a new one, right away. MuseScore adds its count-in when that is on.
+    function continueTraining() {
+        if (mode === "flash" || !curScore || !ScoreIO.isPracticeScore(curScore)) {
+            return;
+        }
+        if (isPlaying() !== false) {
+            cmd("stop"); // still in MuseScore's silent tail
+        }
+        if (exercise && round < repeatCount.currentValue) {
+            round = round + 1;
+            playTempo = Playback.roundTempo(roundBase, repeatStep.currentValue, round);
+            edit(qsTr("Next round"), function () {
+                ScoreIO.addTempo(ms(), root.playTempo);
+            });
+            if (waitMode.checked && answerStaff >= 0) {
+                stopAll();
+                startWaiting();
+            }
+        } else {
+            newExercise();
+        }
+        if (repeatCount.currentValue > 1) {
+            statusText = qsTr("Round %1 of %2 · ♩=%3").arg(round).arg(repeatCount.currentValue).arg(playTempo)
+                + (statusText ? " · " + statusText : "");
+        }
+        Playback.reset(endWatch);
+        replayTimer.tries = 0;
+        replayTimer.start();
+    }
+
     function poll() {
         if (!curScore) {
             return;
@@ -860,6 +953,39 @@ MuseScore {
                 root.finishFlash(true);
             }
             root.now = now;
+        }
+    }
+
+    Timer {
+        id: endTimer
+        interval: 50 // the next exercise starts as soon as possible
+        repeat: true
+        running: keepGoing.checked && root.playbackModel !== null
+        onTriggered: {
+            if (replayTimer.running) {
+                return;
+            }
+            if (Playback.update(root.endWatch, root.isPlaying(), root.playbackModel.playPosition, Date.now(), root.musicEnd())) {
+                root.continueTraining();
+            }
+        }
+    }
+
+
+    // play as soon as MuseScore has taken in the stop
+    Timer {
+        id: replayTimer
+        property int tries: 0
+        interval: 10
+        repeat: true
+        onTriggered: {
+            tries++;
+            if (root.isPlaying() === true && tries < 50) {
+                return;
+            }
+            replayTimer.stop();
+            cmd("rewind");
+            cmd("play");
         }
     }
 
@@ -1230,12 +1356,19 @@ MuseScore {
                         StyledTextLabel { text: qsTr("Tempo ♩=") }
                         NumberStepper {
                             id: tempoControl
-                            Layout.preferredWidth: 110
                             currentValue: root.pref("tempo", 60)
                             minValue: 20; maxValue: 240; step: 2
                             onValueEdited: function (v) { currentValue = v; }
                             onValueEditingFinished: function (v) { root.applyTempo(); }
                         }
+                    }
+
+                    CheckBox {
+                        id: withTab
+                        visible: root.fretted
+                        text: qsTr("Tablature under the notes")
+                        checked: root.pref("withTab", false)
+                        onClicked: { checked = !checked; root.setPref("withTab", checked); }
                     }
 
                     SeparatorLine { Layout.fillWidth: true }
@@ -1245,7 +1378,7 @@ MuseScore {
                         id: waitMode
                         text: root.fretted ? qsTr("Check my notes (wait mode: fretboard, tablature or note input)")
                                            : qsTr("Check my notes (wait mode, MIDI keyboard or note input)")
-                        checked: root.pref("wait", true)
+                        checked: root.pref("wait", false)
                         onClicked: { checked = !checked; root.setPref("wait", checked); }
                     }
                     GridLayout {
@@ -1288,7 +1421,6 @@ MuseScore {
                         StyledTextLabel { text: qsTr("Memorize first") }
                         NumberStepper {
                             id: memorizeSeconds
-                            Layout.preferredWidth: 110
                             currentValue: root.pref("memorize", 0)
                             minValue: 0; maxValue: 120; step: 5
                             measureUnitsSymbol: "s"
@@ -1325,6 +1457,40 @@ MuseScore {
                         FlatButton { text: qsTr("■ Stop"); minWidth: 90; onClicked: cmd("stop") }
                         FlatButton { text: qsTr("Metronome"); minWidth: 90; toolTipTitle: qsTr("Toggle the metronome"); onClicked: cmd("metronome") }
                         FlatButton { text: qsTr("Count-in"); minWidth: 90; toolTipTitle: qsTr("Toggle the count-in"); onClicked: cmd("countin") }
+                    }
+                    CheckBox {
+                        id: keepGoing
+                        text: qsTr("Keep going: a new exercise each time playback reaches the end")
+                        checked: root.pref("keepGoing", false) && root.ensurePlaybackModel()
+                        onClicked: {
+                            checked = !checked && root.ensurePlaybackModel();
+                            root.setPref("keepGoing", checked);
+                            if (!checked && root.playbackModel === null) {
+                                root.statusText = qsTr("This MuseScore version does not tell plugins where playback is.");
+                            }
+                        }
+                    }
+                    GridLayout {
+                        visible: keepGoing.checked
+                        columns: 2
+                        Layout.leftMargin: 20
+                        StyledTextLabel { text: qsTr("Play each exercise") }
+                        NumberStepper {
+                            id: repeatCount
+                            currentValue: root.pref("repeatCount", 1)
+                            minValue: 1; maxValue: 20; step: 1
+                            measureUnitsSymbol: qsTr("times")
+                            onValueEdited: function (v) { currentValue = v; root.setPref("repeatCount", v); }
+                        }
+                        StyledTextLabel { text: qsTr("Each round faster by"); enabled: repeatCount.currentValue > 1 }
+                        NumberStepper {
+                            id: repeatStep
+                            enabled: repeatCount.currentValue > 1
+                            currentValue: root.pref("repeatStep", 4)
+                            minValue: 0; maxValue: 40; step: 2
+                            measureUnitsSymbol: qsTr("BPM")
+                            onValueEdited: function (v) { currentValue = v; root.setPref("repeatStep", v); }
+                        }
                     }
 
                     // fretboard answers (guitar / bass)
@@ -1617,7 +1783,6 @@ MuseScore {
                         StyledTextLabel { text: qsTr("Daily goal") }
                         NumberStepper {
                             id: dailyGoal
-                            Layout.preferredWidth: 110
                             currentValue: root.pref("goal", 10)
                             minValue: 1; maxValue: 120; step: 1
                             measureUnitsSymbol: qsTr("min")

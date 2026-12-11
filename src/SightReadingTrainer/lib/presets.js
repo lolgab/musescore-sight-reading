@@ -16,7 +16,8 @@
 // may use a narrower range than "staff + N ledger lines", e.g. the C
 // position). It is dropped as soon as the clef or ledger lines are edited.
 // `base` carries generator options the panel does not show (stepwiseBias,
-// chordIntervals...), so a level's character survives the round trip.
+// chordIntervals, a rhythm drill's noteSet...), so a level's character
+// survives the round trip.
 
 var MAX_LEDGERS = 5;
 
@@ -77,7 +78,7 @@ function fromOptions(opts, tempo, instrument) {
         syncopation: !!o.syncopation,
         fiveFinger: !!o.fiveFinger,
         tempo: tempo || 60,
-        base: { stepwiseBias: o.stepwiseBias, chordIntervals: copy(o.chordIntervals) }
+        base: { stepwiseBias: o.stepwiseBias, chordIntervals: copy(o.chordIntervals), noteSet: o.noteSet ? copy(o.noteSet) : null }
     };
 }
 
@@ -120,6 +121,10 @@ function withField(form, field, value) {
     f[field] = value;
     if (field === "clef" || field === "ledgers" || field === "position" || field === "strings") {
         f.staves = null;
+        // a rhythm drill's single note gives way to the newly chosen range
+        if (f.base) {
+            f.base.noteSet = null;
+        }
     }
     return f;
 }

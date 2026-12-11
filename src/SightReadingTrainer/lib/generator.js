@@ -1,5 +1,6 @@
 .pragma library
 .import "theory.js" as Theory
+.import "instruments.js" as Instruments
 
 // Random exercise generator. Produces an abstract exercise that the QML side
 // writes into a MuseScore score with a Cursor.
@@ -325,6 +326,19 @@ function addChordTone(step, pool, opts, below, rand) {
     return other;
 }
 
+/**
+ * On guitar or bass, two notes must sit on different strings in the
+ * position (E2 and G2 both need the low E string: no double stop).
+ */
+function chordPlayable(staff, step, other, pitch, opts) {
+    if (!staff.instrument) {
+        return true;
+    }
+    var otherPitch = Theory.midiPitch(other, Theory.keyAlter(opts.keyFifths, Theory.letterOf(other)));
+    var spots = Instruments.fingerChord(staff.instrument, [pitch, otherPitch], staff.position, staff.strings);
+    return spots[0] !== null && spots[1] !== null;
+}
+
 function generateStaff(staff, staffIndex, ts, opts, rand) {
     var pool = opts.fiveFinger ? fiveFingerPool(staff, opts) : stepPool(staff, opts);
     pool.sort(function (a, b) { return a - b; });
@@ -348,13 +362,20 @@ function generateStaff(staff, staffIndex, ts, opts, rand) {
     }
     var events = [];
     var prev = null;
+    // Rests never follow each other: two rests in a row read like one longer
+    // rest spelt badly (two 16th rests instead of an eighth). A rest is only
+    // possible after a note, with a higher chance so that about `restRate`
+    // of the events are still rests: notes and rests interleave instead.
+    var restAfterNote = Math.min(0.9, opts.restRate / Math.max(0.1, 1 - opts.restRate));
+    var prevRest = false;
     for (var m = 0; m < opts.measures; m++) {
         var rhythm = rhythmForMeasure(ts, allowed, opts.syncopation, rand);
         for (var r = 0; r < rhythm.length; r++) {
             var dur = DURATIONS[rhythm[r]];
             var first = m === 0 && r === 0;
             var last = m === opts.measures - 1 && r === rhythm.length - 1;
-            var isRest = !first && !last && rand() < opts.restRate;
+            var isRest = !first && !last && !prevRest && opts.restRate > 0 && rand() < restAfterNote;
+            prevRest = isRest;
             var ev = { measure: m, duration: rhythm[r], ticks: dur.ticks, n: dur.n, d: dur.d, rest: isRest, notes: [] };
             if (!isRest) {
                 var step = nextStep(prev, pool, opts, rand);
@@ -362,6 +383,9 @@ function generateStaff(staff, staffIndex, ts, opts, rand) {
                 ev.notes.push(playableNote(staff, step, alterFor(step, opts, rand), opts));
                 if (opts.chordRate > 0 && rand() < opts.chordRate) {
                     var other = addChordTone(step, pool, opts, staffIndex > 0, rand);
+                    if (other !== null && !chordPlayable(staff, step, other, ev.notes[0].pitch, opts)) {
+                        other = null;
+                    }
                     if (other !== null) {
                         ev.notes.push(makeNote(other, Theory.keyAlter(opts.keyFifths, Theory.letterOf(other))));
                         ev.notes.sort(function (x, y) { return x.pitch - y.pitch; });
@@ -371,7 +395,13 @@ function generateStaff(staff, staffIndex, ts, opts, rand) {
             events.push(ev);
         }
     }
-    return { clef: staff.clef, events: events };
+    var out = { clef: staff.clef, events: events };
+    if (staff.position !== undefined) {
+        // where a guitarist plays it: used to finger the tablature
+        out.position = staff.position;
+        out.strings = staff.strings ? staff.strings.slice() : undefined;
+    }
+    return out;
 }
 
 /**

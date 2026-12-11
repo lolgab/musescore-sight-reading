@@ -37,6 +37,8 @@ are out of reach for a MuseScore plugin. The survey was done in December 2026.
 | Graded levels: C position → rhythm → keys → ledger lines → grand staff → 6/8 → accidentals → dyads → syncopation → alto/tenor | ftrain, Note Rush, Sight Reading Factory |
 | Custom generator: clef, ledger range, key, minor, time, measures, note values, leap, rests, accidentals, chords, syncopation, five-finger position | Sight Reading Factory, ScoreDate |
 | Beat-aware rhythm grouping | Sight Reading Factory |
+| Rhythm-only drills: one repeated note, rests and every note value | Sight Reading Factory, ScoreDate |
+| Keep going: a new exercise starts when playback reaches the end; repeat rounds with rising tempo | Sight Reading Factory (continuous mode), Melodics (tempo ramp) |
 | Wait mode with MIDI or note-input checking, green/red notes, next-note highlight, retry on mistakes | Piano Marvel, Synthesia, Flowkey |
 | Read ahead (current bar hidden) | Read Ahead |
 | Memory mode (study, then play with notes hidden) | Melodics, Note Sight |
@@ -50,6 +52,7 @@ are out of reach for a MuseScore plugin. The survey was done in December 2026.
 | Saved custom presets (★ in the exercise list) | Sight Reading Factory |
 | Guitar and bass guitar: octave clefs, instrument playback, level ladders by position and string, position/strings custom ranges limited to playable notes | guitar and bass reading methods |
 | On-screen fretboard answers with "where it was" feedback; tablature answer staff; fretboard flash cards | Fret Pro, Yousician |
+| Notation with a linked tablature staff, fingered in the exercise's position | guitar and bass reading methods |
 
 ## Roadmap (feasible)
 

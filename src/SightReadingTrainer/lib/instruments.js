@@ -124,7 +124,8 @@ function positionStaff(key, position, strings) {
         lowPitch: range.low,
         highPitch: range.high,
         position: position,
-        strings: strings.slice()
+        strings: strings.slice(),
+        instrument: key
     };
 }
 
@@ -140,6 +141,59 @@ function fretPositions(key, pitch, maxFret) {
         }
     }
     return out;
+}
+
+/**
+ * Where to play the notes of a chord in a position: one { string, fret } per
+ * pitch (same order), each on its own string. Prefers the position's frets
+ * on the given strings, then the nearest frets; a pitch out of reach gets
+ * null. Used to write the tablature under an exercise.
+ */
+function fingerChord(key, pitches, position, strings) {
+    var frets = positionFrets(position || 1);
+    var allowed = strings && strings.length ? strings : allStrings(key);
+    function cost(spot) {
+        var c = 0;
+        if (spot.fret < frets.low) {
+            c += frets.low - spot.fret;
+        } else if (spot.fret > frets.high) {
+            c += spot.fret - frets.high;
+        }
+        return c + (allowed.indexOf(spot.string) < 0 ? 10 : 0);
+    }
+    var best = null;
+    var bestCost = Infinity;
+    var chosen = [];
+    function search(i, used, total) {
+        if (total >= bestCost) {
+            return;
+        }
+        if (i === pitches.length) {
+            best = chosen.slice();
+            bestCost = total;
+            return;
+        }
+        var spots = fretPositions(key, pitches[i]);
+        var any = false;
+        for (var k = 0; k < spots.length; k++) {
+            if (used[spots[k].string]) {
+                continue;
+            }
+            any = true;
+            used[spots[k].string] = true;
+            chosen.push(spots[k]);
+            search(i + 1, used, total + cost(spots[k]));
+            chosen.pop();
+            used[spots[k].string] = false;
+        }
+        if (!any) {
+            chosen.push(null);
+            search(i + 1, used, total + 100);
+            chosen.pop();
+        }
+    }
+    search(0, {}, 0);
+    return best;
 }
 
 function pitchAt(key, string, fret) {

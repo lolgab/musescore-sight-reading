@@ -26,13 +26,16 @@ program you already use.
   - which note values to use (whole to 16th, dotted values included);
   - largest leap, rests %, accidentals % and two-note chords %;
   - syncopation and five-finger position.
+- **Rhythm only** drills (3 per instrument, after the levels): one repeated note, lots of rests and every note value from whole to 16th. Play them along with ▶ Listen and the metronome.
 - Rhythms are grouped to show the beat: a note value never hides beat 3 in 4/4 unless syncopation is on.
-- **Wait mode** checks what you play on a MIDI keyboard, or with MuseScore's note input (letters A–G, the on-screen piano).
+- **Wait mode** (“Check my notes”, off by default) checks what you play on a MIDI keyboard, or with MuseScore's note input (letters A–G, the on-screen piano).
   - Each note turns green or red, and the next note is highlighted.
   - You can retry wrong notes, and choose whether the octave counts.
 - **Read ahead**: the bar you are playing is hidden, so you have to look ahead (like *Read Ahead*).
 - **Memory mode**: study the music for N seconds, then play it with the notes hidden.
 - Listen, metronome and count-in use MuseScore's own playback. The tempo marking follows the level.
+- **Keep going**: when playback reaches the last barline, a new exercise is written and played right away (after MuseScore's count-in, if it is on), so you can read along without stopping.
+  - Play each exercise several times before the next one, a few BPM faster each round.
 - **Mastery gating**: three runs at ≥90 % suggest the next level; two runs under 60 % suggest going back.
 
 **Guitar and bass guitar**
@@ -42,6 +45,7 @@ program you already use.
   - the keys these instruments read in (G, D, A minor, E minor; F, B♭, A, E for bass);
   - 2nd, 5th, 7th and 9th position.
 - Custom settings choose a **position** and which **strings** to use instead of clef and ledger lines. Notes are always playable there; for example, no E♭ below the open low E.
+- **Tablature under the notes** (optional): the exercise is written on a staff and on a linked tablature staff, fingered in the exercise's position.
 - **No MIDI needed:**
   - click the notes on the on-screen **fretboard**; after a mistake it shows where the note is;
   - or put "Your notes" on **tablature** and type fret numbers in MuseScore.
@@ -103,6 +107,7 @@ src/SightReadingTrainer/        the plugin folder that ships in the zip
     presets.js                  custom settings form and saved presets
     instruments.js              piano / guitar / bass: tuning, positions, fret lookup
     score.js                    writes exercises into MuseScore / reads input
+    playback.js                 notices when playback reaches the end ("Keep going")
   ui/                           small QML components
 tests/                          Node unit tests for lib/
 tests/musescore/                end-to-end smoke tests inside a real MuseScore

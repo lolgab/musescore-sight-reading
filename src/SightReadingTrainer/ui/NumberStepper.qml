@@ -29,6 +29,9 @@ RowLayout {
 
     FlatButton {
         text: "−"
+        // FlatButton's own minimum is much wider than a sign
+        Layout.preferredWidth: 30
+        Layout.maximumWidth: 30
         minWidth: 28
         enabled: root.enabled && root.currentValue > root.minValue
         onClicked: root.change(-root.step)
@@ -40,6 +43,8 @@ RowLayout {
     }
     FlatButton {
         text: "+"
+        Layout.preferredWidth: 30
+        Layout.maximumWidth: 30
         minWidth: 28
         enabled: root.enabled && root.currentValue < root.maxValue
         onClicked: root.change(root.step)

@@ -53,12 +53,13 @@ function isEmptyScore(ms) {
 
 /**
  * Normalise the score structure: part 0 is the instrument (piano, guitar,
- * bass) holding the exercise staves, part 1 (optional) a one-staff part
+ * bass) holding the exercise staves, plus (guitar, bass) a tablature staff
+ * linked to the first one when `withTab`; part 1 (optional) a one-staff part
  * named "Your notes" for answers, on tablature if asked for.
  * Parts are adjusted in place: replacing part 0 via insertPart + removeParts
  * crashes MuseScore 4.7 on the next layout/export.
  */
-function rebuildParts(ms, clefs, withAnswer, instrument, answerTab) {
+function rebuildParts(ms, clefs, withAnswer, instrument, answerTab, withTab) {
     var score = ms.score;
     var inst = Instruments.get(instrument);
     var mainId = inst.scoreId;
@@ -79,6 +80,12 @@ function rebuildParts(ms, clefs, withAnswer, instrument, answerTab) {
     }
     while (score.parts[0].staves.length < clefs.length && guard++ < 16) {
         score.appendStaff(score.parts[0]);
+    }
+    // a fresh linked staff every time: a tablature staff left in the score
+    // (by an earlier exercise or a template) may not be linked to the notes
+    if (withTab && inst.tabStaffType) {
+        var linked = score.appendLinkedStaff(score.parts[0].staves[0], score.parts[0]);
+        score.setStaffType(linked, inst.tabStaffType);
     }
 
     var wanted = withAnswer ? 2 : 1;
@@ -311,8 +318,12 @@ function writeExercise(ms, exercise, opts) {
         score.setMetaTag("workTitle", opts.title);
     }
 
-    var answerTab = !!opts.answerStaff && !!opts.answerTab && !!Instruments.get(opts.instrument).tabId;
-    rebuildParts(ms, clefs, !!opts.answerStaff, opts.instrument || "piano", answerTab);
+    var inst = Instruments.get(opts.instrument);
+    var answerTab = !!opts.answerStaff && !!opts.answerTab && !!inst.tabId;
+    var withTab = !!opts.withTab && !!inst.tabStaffType && clefs.length === 1;
+    rebuildParts(ms, clefs, !!opts.answerStaff, opts.instrument || "piano", answerTab, withTab);
+    var tabStaff = withTab ? clefs.length : -1;
+    var answerIdx = clefs.length + (withTab ? 1 : 0);
     // a new time signature re-bars existing measures: fix the count afterwards
     addTimeSig(ms, exercise.timeSig.num, exercise.timeSig.den);
     setMeasureCount(ms, exercise.measures);
@@ -321,9 +332,15 @@ function writeExercise(ms, exercise, opts) {
         setMeasureCount(ms, exercise.measures);
     }
 
-    var total = clefs.length + (opts.answerStaff ? 1 : 0);
+    var total = answerIdx + (opts.answerStaff ? 1 : 0);
     for (var st = 0; st < total; st++) {
-        if (answerTab && st === clefs.length) {
+        if (st === tabStaff) {
+            // linked: clef set below; a new linked staff can keep the
+            // previous exercise's key, so set it here too
+            addKeySig(ms, st, exercise.keyFifths);
+            continue;
+        }
+        if (answerTab && st === answerIdx) {
             addClef(ms, st, "tab"); // replaces a notation clef left from before; no key signature
             continue;
         }
@@ -332,7 +349,7 @@ function writeExercise(ms, exercise, opts) {
         addKeySig(ms, st, exercise.keyFifths);
     }
     if (opts.answerStaff) {
-        clearStaff(ms, clefs.length);
+        clearStaff(ms, answerIdx);
     }
     if (opts.tempo) {
         addTempo(ms, opts.tempo);
@@ -340,7 +357,65 @@ function writeExercise(ms, exercise, opts) {
     for (var w = 0; w < clefs.length; w++) {
         writeStaff(ms, w, exercise.staves[w].events);
     }
-    return { exerciseStaves: clefs.length, answerStaff: opts.answerStaff ? clefs.length : -1 };
+    if (withTab) {
+        setTabClef(ms, tabStaff);
+        fingerTab(ms, tabStaff, exercise.staves[0], opts.instrument);
+    }
+    // the tablature counts as an exercise staff: it is coloured and hidden
+    // (read ahead, memory mode) together with the notes
+    return { exerciseStaves: answerIdx, answerStaff: opts.answerStaff ? answerIdx : -1 };
+}
+
+/**
+ * A linked staff copies the notes staff's clef. Adding a TAB clef would be
+ * copied back to the notes staff, so change the copy's type instead.
+ */
+function setTabClef(ms, staffIdx) {
+    var c = ms.score.newCursor();
+    c.track = staffIdx * 4;
+    c.rewind(ms.Cursor.SCORE_START);
+    var seg = c.segment;
+    while (seg && seg.tick === 0) {
+        var el = seg.elementAt(staffIdx * 4);
+        if (el && el.type === ms.Element.CLEF) {
+            el.concertClefType = ms.ClefType.TAB;
+            el.transposingClefType = ms.ClefType.TAB;
+        }
+        seg = seg.prev;
+    }
+}
+
+/**
+ * Put the linked tablature's notes on the strings and frets of the
+ * exercise's position (MuseScore picks the lowest frets on its own).
+ */
+function fingerTab(ms, staffIdx, staff, instrument) {
+    var c = ms.score.newCursor();
+    c.track = staffIdx * 4;
+    c.rewind(ms.Cursor.SCORE_START);
+    var events = staff.events;
+    var i = 0;
+    while (c.segment && i < events.length) {
+        var el = c.element;
+        if (el && (el.type === ms.Element.CHORD || el.type === ms.Element.REST)) {
+            var ev = events[i];
+            if (el.type === ms.Element.CHORD && !ev.rest) {
+                var pitches = [];
+                for (var n = 0; n < el.notes.length; n++) {
+                    pitches.push(el.notes[n].pitch);
+                }
+                var spots = Instruments.fingerChord(instrument, pitches, staff.position, staff.strings);
+                for (var k = 0; spots && k < el.notes.length; k++) {
+                    if (spots[k]) {
+                        el.notes[k].string = spots[k].string - 1; // MuseScore counts from 0
+                        el.notes[k].fret = spots[k].fret;
+                    }
+                }
+            }
+            i++;
+        }
+        c.next();
+    }
 }
 
 /** Chord on `staffIdx` (voice 1) starting exactly at `tick`, or null. */
