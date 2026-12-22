@@ -180,22 +180,33 @@ function playable(staff, pitch) {
         (staff.highPitch === undefined || pitch <= staff.highPitch);
 }
 
+/** True when the instrument can play `step` as spelled by the key signature. */
+function stepPlayable(staff, step, opts) {
+    // a fretted instrument cannot play e.g. E-flat below its open E string
+    return playable(staff, Theory.midiPitch(step, Theory.keyAlter(opts.keyFifths, Theory.letterOf(step))));
+}
+
+/** Only the playable steps of `steps`; all of them if none is. */
+function playableSteps(staff, steps, opts) {
+    var out = [];
+    for (var i = 0; i < steps.length; i++) {
+        if (stepPlayable(staff, steps[i], opts)) {
+            out.push(steps[i]);
+        }
+    }
+    return out.length ? out : steps.slice();
+}
+
 /** Build the list of usable steps for a staff. */
 function stepPool(staff, opts) {
-    var pool = [];
     if (opts.noteSet && opts.noteSet.length) {
-        for (var i = 0; i < opts.noteSet.length; i++) {
-            pool.push(opts.noteSet[i]);
-        }
-        return pool;
+        return playableSteps(staff, opts.noteSet, opts);
     }
+    var pool = [];
     for (var s = staff.low; s <= staff.high; s++) {
-        // a fretted instrument cannot play e.g. E-flat below its open E string
-        if (playable(staff, Theory.midiPitch(s, Theory.keyAlter(opts.keyFifths, Theory.letterOf(s))))) {
-            pool.push(s);
-        }
+        pool.push(s);
     }
-    return pool;
+    return playableSteps(staff, pool, opts);
 }
 
 /** Note for `step`, falling back to the key's spelling when an accidental is unplayable. */
@@ -222,7 +233,8 @@ function fiveFingerPool(staff, opts) {
     if (best === null) {
         best = Math.max(staff.low, mid - 2);
     }
-    return [best, best + 1, best + 2, best + 3, best + 4];
+    // guitar/bass: stay inside the position's pitch limits
+    return playableSteps(staff, [best, best + 1, best + 2, best + 3, best + 4], opts);
 }
 
 /** Step (in octave 0) of the tonic letter for a key. */
@@ -336,7 +348,13 @@ function chordPlayable(staff, step, other, pitch, opts) {
     }
     var otherPitch = Theory.midiPitch(other, Theory.keyAlter(opts.keyFifths, Theory.letterOf(other)));
     var spots = Instruments.fingerChord(staff.instrument, [pitch, otherPitch], staff.position, staff.strings);
-    return spots[0] !== null && spots[1] !== null;
+    for (var i = 0; i < 2; i++) {
+        // fingerChord falls back to strings the user turned off
+        if (spots[i] === null || (staff.strings && staff.strings.length && staff.strings.indexOf(spots[i].string) < 0)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function generateStaff(staff, staffIndex, ts, opts, rand) {

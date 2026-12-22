@@ -200,21 +200,27 @@ function parseList(text) {
     return [];
 }
 
-function find(list, name) {
+// Presets belong to an instrument: names only clash within one instrument.
+// Without `instrument` every preset matches (old callers, tests).
+function same(preset, name, instrument) {
+    return preset.name === name && (instrument === undefined || instrumentOf(preset.form) === instrument);
+}
+
+function find(list, name, instrument) {
     for (var i = 0; i < list.length; i++) {
-        if (list[i].name === name) {
+        if (same(list[i], name, instrument)) {
             return list[i];
         }
     }
     return null;
 }
 
-/** New list with `form` saved under `name` (replacing a preset of that name). */
+/** New list with `form` saved under `name` (replacing that instrument's preset of that name). */
 function upsert(list, name, form) {
     var out = copy(list);
     var entry = { name: name, form: copy(form) };
     for (var i = 0; i < out.length; i++) {
-        if (out[i].name === name) {
+        if (same(out[i], name, instrumentOf(form))) {
             out[i] = entry;
             return out;
         }
@@ -223,6 +229,6 @@ function upsert(list, name, form) {
     return out;
 }
 
-function remove(list, name) {
-    return copy(list).filter(function (p) { return p.name !== name; });
+function remove(list, name, instrument) {
+    return copy(list).filter(function (p) { return !same(p, name, instrument); });
 }

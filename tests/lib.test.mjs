@@ -448,3 +448,73 @@ test("playback: rounds speed up by a fixed step within 20..240 BPM", () => {
   assert.equal(Playback.roundTempo(236, 10, 3), 240);
   assert.equal(Playback.roundTempo(80, 0, 5), 80);
 });
+
+test("playback: a replay waits for the stop, then rewinds until at the start", () => {
+  // feed [time ms, playing, position]; returns the steps that are not "wait"
+  const run = (readings, edited = false) => {
+    const r = Playback.replayer(readings[0][0], edited);
+    const steps = [];
+    for (const [t, playing, pos] of readings) {
+      const step = Playback.replayStep(r, t, playing, pos);
+      if (step !== "wait") steps.push([t, step]);
+      if (step === "play") break;
+    }
+    return steps;
+  };
+  const ticks = (from, to, f) => Array.from({ length: (to - from) / 20 + 1 }, (_, i) => f(from + i * 20));
+  // still playing for 60 ms: rewinds once stopped
+  assert.deepEqual(run(ticks(0, 600, (t) => [t, t < 60, 0])), [[60, "rewind"], [140, "play"]]);
+  // MuseScore dropped the rewind (it was at bar 2 but reported 0): rewinds again
+  assert.deepEqual(run(ticks(0, 800, (t) => [t, false, t < 100 ? 0.3 : 0])), [[0, "rewind"], [80, "rewind"], [160, "play"]]);
+  // an A-B loop keeps the start elsewhere: plays after a few rewinds
+  assert.deepEqual(run(ticks(0, 800, (t) => [t, false, 0.3])).map((s) => s[1]), ["rewind", "rewind", "rewind", "play"]);
+  // MuseScore never reports the stop: plays anyway
+  assert.deepEqual(run(ticks(0, 3000, (t) => [t, true, 0.5])), [[2000, "play"]]);
+});
+
+test("playback: after an edit the replay starts briefly to hand the changes over, then plays", () => {
+  const r = Playback.replayer(0, true);
+  const steps = [];
+  // stopped at 0; the brief start shows as playing 40 ms later, its stop 40 ms after that
+  let primedAt = -1, stoppedAt = -1;
+  for (let t = 0; t <= 1000; t += 20) {
+    const playing = primedAt >= 0 && t >= primedAt + 40 && (stoppedAt < 0 || t < stoppedAt + 40);
+    const step = Playback.replayStep(r, t, playing, 0);
+    if (step === "prime") primedAt = t;
+    if (step === "stop") stoppedAt = t;
+    if (step !== "wait") steps.push([t, step]);
+    if (step === "play") break;
+  }
+  assert.deepEqual(steps.map((s) => s[1]), ["rewind", "prime", "stop", "rewind", "play"]);
+  assert.ok(steps[4][0] < 400, `plays at ${steps[4][0]} ms`);
+  // playing never reported: the brief start ends after a while all the same
+  const q = Playback.replayer(0, true);
+  const seen = [];
+  for (let t = 0; t <= 1500; t += 20) {
+    const step = Playback.replayStep(q, t, null, 0);
+    if (step !== "wait") seen.push(step);
+    if (step === "play") break;
+  }
+  assert.deepEqual(seen, ["rewind", "prime", "stop", "rewind", "play"]);
+});
+
+test("playback: a jump past the end (score edited while playing) is not the end", () => {
+  const endAt = Playback.endPosition(16); // 16 s of music + 3 s tail
+  const w = Playback.watcher();
+  let n = 0;
+  for (let sec = 0; sec <= 8; sec += 0.05) n += Playback.update(w, true, sec / 19, sec * 1000, endAt) ? 1 : 0;
+  // a shorter new exercise: 8.05 s of the 11 s it now lasts
+  const shorter = Playback.endPosition(8);
+  n += Playback.update(w, true, 8.05 / 11, 8050, shorter) ? 1 : 0;
+  n += Playback.update(w, true, 8.1 / 11, 8100, shorter) ? 1 : 0;
+  assert.equal(n, 0);
+  // the tempo changes while playing: the end moves under the position
+  const v = Playback.watcher();
+  for (let sec = 0; sec <= 14; sec += 0.05) n += Playback.update(v, true, sec / 19, sec * 1000, endAt) ? 1 : 0;
+  n += Playback.update(v, true, 14.05 / 19, 14050, Playback.endPosition(12)) ? 1 : 0;
+  assert.equal(n, 0);
+  // MuseScore's own stop at the end still counts
+  n += Playback.update(v, true, 0.999, 20000, Playback.endPosition(12)) ? 1 : 0;
+  n += Playback.update(v, false, 1, 20050, Playback.endPosition(12)) ? 1 : 0;
+  assert.equal(n, 1);
+});

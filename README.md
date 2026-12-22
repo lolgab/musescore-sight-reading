@@ -36,6 +36,7 @@ program you already use.
 - Listen, metronome and count-in use MuseScore's own playback. The tempo marking follows the level.
 - **Keep going**: when playback reaches the last barline, a new exercise is written and played right away (after MuseScore's count-in, if it is on), so you can read along without stopping.
   - Play each exercise several times before the next one, a few BPM faster each round.
+- **Compact view**: MuseScore keeps plugin windows above the score, so one click shrinks the trainer to a small bar (New exercise, Try again, Listen, Stop and your result). Move it to a corner to see the whole exercise.
 - **Mastery gating**: three runs at ≥90 % suggest the next level; two runs under 60 % suggest going back.
 
 **Guitar and bass guitar**

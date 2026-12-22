@@ -10,6 +10,7 @@
 
 var PRACTICE_TAG = "sightReadingTrainer";
 var ANSWER_PART_NAME = "Your notes";
+var BARS_PER_LINE = 4;
 
 var COLORS = {
     normal: "#000000",
@@ -175,6 +176,28 @@ function normalizeMeasures(ms, num, den) {
     return removed;
 }
 
+/**
+ * A line break after every `every` bars. Left to itself MuseScore fills
+ * the first line and stretches the few bars left over across the whole
+ * second line (8 bars of quarter notes: 6 + 2 huge ones).
+ */
+function addLineBreaks(ms, every) {
+    var c = ms.score.newCursor();
+    c.rewind(ms.Cursor.SCORE_START);
+    for (var bar = 1; c.measure && c.measure.nextMeasure && bar < 1000; bar++) {
+        if (bar % every === 0) {
+            var b = ms.newElement(ms.Element.LAYOUT_BREAK);
+            if (ms.LayoutBreak) {
+                b.layoutBreakType = ms.LayoutBreak.LINE;
+            }
+            c.add(b); // goes to the cursor's bar
+        }
+        if (!c.nextMeasure()) {
+            break;
+        }
+    }
+}
+
 function removeTempoTexts(ms) {
     var c = ms.score.newCursor();
     c.rewind(ms.Cursor.SCORE_START);
@@ -331,6 +354,7 @@ function writeExercise(ms, exercise, opts) {
         addTimeSig(ms, exercise.timeSig.num, exercise.timeSig.den);
         setMeasureCount(ms, exercise.measures);
     }
+    addLineBreaks(ms, BARS_PER_LINE);
 
     var total = answerIdx + (opts.answerStaff ? 1 : 0);
     for (var st = 0; st < total; st++) {

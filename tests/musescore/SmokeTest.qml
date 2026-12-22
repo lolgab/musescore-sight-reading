@@ -38,7 +38,8 @@ MuseScore {
     function api() {
         return {
             score: curScore, newElement: newElement, removeElement: removeElement,
-            fraction: fraction, Element: Element, Cursor: Cursor, ClefType: ClefType
+            fraction: fraction, Element: Element, Cursor: Cursor, ClefType: ClefType,
+            LayoutBreak: LayoutBreak
         };
     }
 
@@ -58,7 +59,7 @@ MuseScore {
         // isolated preferences: never touch the user's settings and stats,
         // and start every run from the defaults ("" reads as unset)
         Env.setSettingsCategory(smokePrefs.category);
-        var keys = ["stats", "presets", "level", "custom", "wait", "retry", "highlight", "tempo", "instrument", "answerTab", "withTab", "keepGoing", "repeatCount", "repeatStep"];
+        var keys = ["stats", "presets", "level", "custom", "wait", "retry", "highlight", "tempo", "instrument", "answerTab", "withTab", "keepGoing", "repeatCount", "repeatStep", "compact"];
         ["selection", "customForm", "customBase"].forEach(function (k) {
             keys.push(k, k + ".guitar", k + ".bass");
         });
@@ -189,6 +190,18 @@ MuseScore {
         reopen.after = reopenState(p);
         result.reopen = reopen;
         checkpoint(result, "reopen");
+        // compact view shrinks the window (MuseScore sizes it from
+        // implicitHeight) and is remembered across reopening
+        var compact = { full: p.implicitHeight };
+        p.setCompact(true);
+        compact.compact = p.implicitHeight;
+        p.destroy();
+        p = comp.createObject(smokeRoot);
+        compact.reopened = p.compact;
+        p.setCompact(false);
+        compact.restored = p.implicitHeight;
+        result.compact = compact;
+        checkpoint(result, "compact");
         // "Keep going" is off by default and never touches MuseScore's
         // playback toolbar model then (headless mscore has no playback and
         // crashes when the model loads)
@@ -312,12 +325,13 @@ MuseScore {
                     result.instruments.push(curScore.parts[pi].instrumentId);
                 }
                 result.measureTicks = [];
-                result.layoutBreaks = 0;
+                result.layoutBreaks = []; // "<bar>:<type>", bars from 1
                 for (var mm = curScore.firstMeasure; mm; mm = mm.nextMeasure) {
                     result.measureTicks.push(mm.ticks.ticks);
                     for (var me = 0; me < mm.elements.length; me++) {
                         if (mm.elements[me].type === Element.LAYOUT_BREAK) {
-                            result.layoutBreaks++;
+                            result.layoutBreaks.push(result.measureTicks.length + ":"
+                                + (mm.elements[me].layoutBreakType === LayoutBreak.LINE ? "line" : mm.elements[me].layoutBreakType));
                         }
                     }
                 }

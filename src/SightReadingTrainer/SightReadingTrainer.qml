@@ -34,8 +34,11 @@ MuseScore {
     requiresScore: true
     thumbnailName: "thumbnail.png"
     categoryCode: "composing-arranging-tools"
+    // MuseScore sizes the plugin window from these, also while it is open.
+    // The window always floats above the score, so compact view shrinks it
+    // to a small bar that can sit in a corner.
     implicitWidth: 480
-    implicitHeight: 760
+    implicitHeight: compact ? compactColumn.implicitHeight + 24 : 760
 
     id: root
 
@@ -54,6 +57,7 @@ MuseScore {
     property var recommendation: null
     property var pendingAction: null
     property int hiddenMeasure: -1
+    property bool compact: pref("compact", false)
     property real memorizeEndsAt: 0
     property real now: Date.now()
 
@@ -86,6 +90,14 @@ MuseScore {
     property int round: 1
     property int roundBase: 60
     property int playTempo: 60
+    // Statistics key and level of the current exercise, fixed when it is made
+    property var exerciseLevelId: null
+    property int exerciseLevel: -1
+    // Key, time signature and length of the exercise, for the status line
+    property string exerciseInfo: ""
+    // The score changed since the trainer last started playback: MuseScore
+    // hands the changes to its audio thread only when playback starts
+    property bool unsentEdits: false
     property int panelPartialTick: -1
 
     // flash cards
@@ -174,6 +186,11 @@ MuseScore {
             return;
         }
         stopAll();
+        // the exercise in the score is for the old instrument: no "Try again"
+        exercise = null;
+        session = null;
+        answerStaff = -1;
+        panelMarks = [];
         instrument = key;
         setPref("instrument", key);
         selection = pref(prefKey("selection"), "L0");
@@ -206,7 +223,8 @@ MuseScore {
     function ms() {
         return {
             score: curScore, newElement: newElement, removeElement: removeElement,
-            fraction: fraction, Element: Element, Cursor: Cursor, ClefType: ClefType
+            fraction: fraction, Element: Element, Cursor: Cursor, ClefType: ClefType,
+            LayoutBreak: LayoutBreak
         };
     }
 
@@ -237,6 +255,7 @@ MuseScore {
     }
 
     function edit(label, fn) {
+        unsentEdits = true;
         curScore.startCmd(label);
         try {
             var r = fn();
@@ -284,7 +303,10 @@ MuseScore {
     }
 
     function select(value) {
-        if (customMode.checked && customDirty() && value !== selection) {
+        if (value === selection) {
+            return; // reopening the dropdown must not reset custom settings
+        }
+        if (customMode.checked && customDirty()) {
             replacePrompt = { kind: "select", value: value };
             return;
         }
@@ -293,6 +315,7 @@ MuseScore {
 
     function applySelection(value) {
         replacePrompt = null;
+        recommendation = null; // "Next level" was about the previous selection
         selection = value;
         setPref(prefKey("selection"), value);
         var form = selectionForm();
@@ -368,7 +391,7 @@ MuseScore {
             return;
         }
         var form = Presets.withField(customForm, "tempo", tempoControl.currentValue);
-        var replaced = Presets.find(savedPresets, name) !== null;
+        var replaced = Presets.find(savedPresets, name, instrument) !== null;
         savedPresets = Presets.upsert(savedPresets, name, form);
         setPref("presets", JSON.stringify(savedPresets));
         loadCustom(form);
@@ -383,7 +406,7 @@ MuseScore {
         if (!preset) {
             return;
         }
-        savedPresets = Presets.remove(savedPresets, preset.name);
+        savedPresets = Presets.remove(savedPresets, preset.name, instrument);
         setPref("presets", JSON.stringify(savedPresets));
         selection = "L0";
         setPref(prefKey("selection"), selection);
@@ -419,6 +442,11 @@ MuseScore {
 
     function newExercise() {
         stopAll();
+        if (playbackModel) {
+            // the old exercise must not play on into the new one
+            cmd("stop");
+            Playback.reset(endWatch);
+        }
         withPracticeScore(function () {
             var opts = currentOptions();
             var ex = Gen.generate(opts);
@@ -435,6 +463,9 @@ MuseScore {
                 return;
             }
             exercise = ex;
+            exerciseLevelId = levelId();
+            session = null; // progress bar: not the previous exercise's run
+            exerciseLevel = customMode.checked ? -1 : selectedLevel();
             round = 1;
             roundBase = tempoControl.currentValue;
             playTempo = tempoControl.currentValue;
@@ -444,8 +475,9 @@ MuseScore {
             answerStaff = layout.answerStaff;
             resultText = "";
             recommendation = null;
-            statusText = Theory.keyName(ex.keyFifths, ex.minor) + " · " + ex.timeSig.num + "/" + ex.timeSig.den
+            exerciseInfo = Theory.keyName(ex.keyFifths, ex.minor) + " · " + ex.timeSig.num + "/" + ex.timeSig.den
                 + " · " + qsTr("%1 notes to play").arg(onsetList.length);
+            statusText = exerciseInfo;
             if (useAnswer) {
                 if (memorizeSeconds.currentValue > 0) {
                     startMemorize();
@@ -468,6 +500,23 @@ MuseScore {
     }
 
     // ----------------------------------------------------------- wait mode
+    function tryAgain() {
+        stopAll();
+        if (memorizeSeconds.currentValue > 0) {
+            startMemorize();
+        } else {
+            startWaiting();
+        }
+    }
+
+    function setCompact(on) {
+        compact = on;
+        setPref("compact", on);
+        if (on) {
+            tabs.currentIndex = 0;
+        }
+    }
+
     function startMemorize() {
         mode = "memorize";
         memorizeEndsAt = Date.now() + memorizeSeconds.currentValue * 1000;
@@ -627,13 +676,13 @@ MuseScore {
         pollTimer.stop();
         mode = "idle";
         var s = Checker.summary(session);
-        Stats.recordSession(stats, { mode: "read", level: levelId(), correct: s.correct, total: s.total, ms: s.elapsedMs });
+        Stats.recordSession(stats, { mode: "read", level: exerciseLevelId, correct: s.correct, total: s.total, ms: s.elapsedMs });
         saveStats();
         resultText = qsTr("Accuracy %1% · %2 mistakes · %3 notes/min · %4 s per note")
             .arg(Math.round(s.accuracy * 100)).arg(s.mistakes)
             .arg(Math.round(s.notesPerMinute)).arg((s.avgReactionMs / 1000).toFixed(1));
-        if (!customMode.checked && selectedLevel() >= 0) {
-            recommendation = Levels.recommend(selectedLevel(), Stats.recentAccuracies(stats, "read", levelId(), 5), 0, 0, instrument);
+        if (exerciseLevel >= 0 && exerciseLevelId === levelId()) {
+            recommendation = Levels.recommend(exerciseLevel, Stats.recentAccuracies(stats, "read", exerciseLevelId, 5), 0, 0, instrument);
         }
         statusText = s.accuracy >= 0.9 ? qsTr("Great reading!") : qsTr("Finished. Try again or generate a new exercise.");
     }
@@ -888,8 +937,11 @@ MuseScore {
         if (mode === "flash" || !curScore || !ScoreIO.isPracticeScore(curScore)) {
             return;
         }
-        if (isPlaying() !== false) {
-            cmd("stop"); // still in MuseScore's silent tail
+        cmd("stop"); // still in MuseScore's silent tail
+        // A bar selected to start playback from would make MuseScore jump
+        // back to it after the edits below: every round starts at bar 1.
+        if (curScore.selection.isRange) {
+            curScore.selection.clear();
         }
         if (exercise && round < repeatCount.currentValue) {
             round = round + 1;
@@ -905,12 +957,45 @@ MuseScore {
             newExercise();
         }
         if (repeatCount.currentValue > 1) {
+            // wait mode shows its instructions, otherwise the exercise
+            var detail = mode === "waiting" ? statusText : exerciseInfo;
             statusText = qsTr("Round %1 of %2 · ♩=%3").arg(round).arg(repeatCount.currentValue).arg(playTempo)
-                + (statusText ? " · " + statusText : "");
+                + (detail ? " · " + detail : "");
         }
+        playFromStart();
+    }
+
+    // Play the score from bar 1, also when it is playing or was just changed.
+    // With the count-in on, MuseScore's own delay lets the changes arrive.
+    function playFromStart() {
+        ensurePlaybackModel(); // to see when playback has started and stopped
+        cmd("stop");
         Playback.reset(endWatch);
-        replayTimer.tries = 0;
+        replayTimer.replay = Playback.replayer(Date.now(), unsentEdits && countInOn() !== true);
+        unsentEdits = false;
         replayTimer.start();
+    }
+
+    // The count-in toggle in the playback settings menu; null if not found
+    function countInOn() {
+        return findChecked(playbackModel ? playbackModel.items : null, "countin", 0);
+    }
+
+    function findChecked(items, code, depth) {
+        for (var i = 0; items && depth < 4 && i < items.length; i++) {
+            var item = items[i];
+            if (!item) {
+                continue;
+            }
+            if (item.code === code) {
+                return item.checked === true;
+            }
+            var found = findChecked(item.subitems, code, depth + 1);
+            if (found !== null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     function poll() {
@@ -965,27 +1050,37 @@ MuseScore {
             if (replayTimer.running) {
                 return;
             }
-            if (Playback.update(root.endWatch, root.isPlaying(), root.playbackModel.playPosition, Date.now(), root.musicEnd())) {
+            var playing = root.isPlaying();
+            if (playing === true) {
+                root.unsentEdits = false; // edits while playing reach the audio thread at once
+            }
+            if (Playback.update(root.endWatch, playing, root.playbackModel.playPosition, Date.now(), root.musicEnd())) {
                 root.continueTraining();
             }
         }
     }
 
 
-    // play as soon as MuseScore has taken in the stop
+    // play once MuseScore has taken in the stop and the score changes,
+    // from bar 1 (see lib/playback.js replayStep)
     Timer {
         id: replayTimer
-        property int tries: 0
-        interval: 10
+        property var replay: null
+        interval: 20
         repeat: true
         onTriggered: {
-            tries++;
-            if (root.isPlaying() === true && tries < 50) {
-                return;
+            var step = Playback.replayStep(replay, Date.now(), root.isPlaying(),
+                root.playbackModel ? root.playbackModel.playPosition : 0);
+            if (step === "rewind") {
+                cmd("rewind");
+            } else if (step === "prime") {
+                cmd("play");
+            } else if (step === "stop") {
+                cmd("stop");
+            } else if (step === "play") {
+                replayTimer.stop();
+                cmd("play");
             }
-            replayTimer.stop();
-            cmd("rewind");
-            cmd("play");
         }
     }
 
@@ -1025,7 +1120,75 @@ MuseScore {
         }
     }
 
+    // ------------------------------------------------------- compact view
     ColumnLayout {
+        id: compactColumn
+        visible: root.compact
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 12
+        spacing: 6
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: 6
+            FlatButton { text: qsTr("New exercise"); accentButton: true; onClicked: root.newExercise() }
+            FlatButton {
+                text: qsTr("Try again")
+                enabled: root.exercise !== null && waitMode.checked && root.answerStaff >= 0
+                onClicked: root.tryAgain()
+            }
+            FlatButton { text: qsTr("▶ Listen"); onClicked: root.playFromStart() }
+            FlatButton { text: qsTr("■ Stop"); onClicked: cmd("stop") }
+            FlatButton {
+                text: qsTr("Full view")
+                toolTipTitle: qsTr("Show all settings again")
+                onClicked: root.setCompact(false)
+            }
+        }
+        Fretboard {
+            Layout.fillWidth: true
+            visible: root.fretted && waitMode.checked
+            strings: root.openStrings
+            frets: 15
+            marks: root.panelMarks
+            interactive: root.mode === "waiting"
+            opacity: root.mode === "waiting" ? 1 : 0.5
+            onFretClicked: function (string, fret, pitch) { root.answerFromPanel(string, fret, pitch); }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 6
+            radius: 3
+            color: ui.theme.backgroundSecondaryColor
+            visible: root.session !== null && root.exercise !== null
+            Rectangle {
+                height: parent.height
+                radius: 3
+                color: ui.theme.accentColor
+                width: root.session && root.onsetList.length ? parent.width * root.session.index / root.onsetList.length : 0
+            }
+        }
+        StyledTextLabel {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignLeft
+            text: root.statusText
+            visible: text.length > 0
+        }
+        StyledTextLabel {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignLeft
+            font: ui.theme.bodyBoldFont
+            text: root.resultText
+            visible: text.length > 0
+        }
+    }
+
+    ColumnLayout {
+        visible: !root.compact
         anchors.fill: parent
         anchors.margins: 12
         spacing: 8
@@ -1040,6 +1203,13 @@ MuseScore {
                 model: root.instrumentModel
                 currentIndex: Math.max(0, indexOfValue(root.instrument))
                 onActivated: function (index, value) { root.setInstrument(value); }
+            }
+            Item { Layout.fillWidth: true }
+            FlatButton {
+                text: qsTr("Compact view")
+                toolTipTitle: qsTr("Shrink this window to a small bar")
+                toolTipDescription: qsTr("MuseScore keeps plugin windows above the score. Compact view keeps only the practice buttons, so you can move the window to a corner and see the whole exercise.")
+                onClicked: root.setCompact(true)
             }
         }
 
@@ -1089,6 +1259,30 @@ MuseScore {
                     width: parent.width
                     spacing: 8
 
+                    // practice and playback buttons first: used all the time
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        FlatButton { text: qsTr("New exercise"); accentButton: true; onClicked: root.newExercise() }
+                        FlatButton {
+                            text: qsTr("Try again")
+                            enabled: root.exercise !== null && waitMode.checked && root.answerStaff >= 0
+                            onClicked: root.tryAgain()
+                        }
+                        FlatButton {
+                            text: qsTr("Stop")
+                            enabled: root.mode === "waiting" || root.mode === "memorize"
+                            onClicked: root.stopAll()
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        FlatButton { text: qsTr("▶ Listen"); minWidth: 90; onClicked: root.playFromStart() }
+                        FlatButton { text: qsTr("■ Stop"); minWidth: 90; onClicked: cmd("stop") }
+                        FlatButton { text: qsTr("Metronome"); minWidth: 90; toolTipTitle: qsTr("Toggle the metronome"); onClicked: cmd("metronome") }
+                        FlatButton { text: qsTr("Count-in"); minWidth: 90; toolTipTitle: qsTr("Toggle the count-in"); onClicked: cmd("countin") }
+                    }
                     StyledTextLabel { text: qsTr("Exercise"); font: ui.theme.bodyBoldFont }
 
                     StyledDropdown {
@@ -1326,7 +1520,7 @@ MuseScore {
                             }
                             FlatButton {
                                 id: savePresetButton
-                                text: root.presetDraft.trim() !== "" && Presets.find(root.savedPresets, root.presetDraft.trim()) !== null
+                                text: root.presetDraft.trim() !== "" && Presets.find(root.savedPresets, root.presetDraft.trim(), root.instrument) !== null
                                       ? qsTr("Update") : qsTr("Save")
                                 enabled: root.presetDraft.trim() !== ""
                                 onClicked: root.saveCustomAs(root.presetDraft)
@@ -1428,36 +1622,6 @@ MuseScore {
                         }
                     }
 
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        FlatButton { text: qsTr("New exercise"); accentButton: true; onClicked: root.newExercise() }
-                        FlatButton {
-                            text: qsTr("Try again")
-                            enabled: root.exercise !== null && waitMode.checked && root.answerStaff >= 0
-                            onClicked: {
-                                root.stopAll();
-                                if (memorizeSeconds.currentValue > 0) {
-                                    root.startMemorize();
-                                } else {
-                                    root.startWaiting();
-                                }
-                            }
-                        }
-                        FlatButton {
-                            text: qsTr("Stop")
-                            enabled: root.mode === "waiting" || root.mode === "memorize"
-                            onClicked: root.stopAll()
-                        }
-                    }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        FlatButton { text: qsTr("▶ Listen"); minWidth: 90; onClicked: { cmd("rewind"); cmd("play"); } }
-                        FlatButton { text: qsTr("■ Stop"); minWidth: 90; onClicked: cmd("stop") }
-                        FlatButton { text: qsTr("Metronome"); minWidth: 90; toolTipTitle: qsTr("Toggle the metronome"); onClicked: cmd("metronome") }
-                        FlatButton { text: qsTr("Count-in"); minWidth: 90; toolTipTitle: qsTr("Toggle the count-in"); onClicked: cmd("countin") }
-                    }
                     CheckBox {
                         id: keepGoing
                         text: qsTr("Keep going: a new exercise each time playback reaches the end")

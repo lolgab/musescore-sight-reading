@@ -200,7 +200,10 @@ test("MuseScore smoke tests", { skip: !available && `mscore not found at ${MSCOR
       }
       const barTicks = (1920 * ex.timeSig.num) / ex.timeSig.den;
       assert.deepEqual(result.measureTicks, Array(ex.measures).fill(barTicks), "every bar has the time signature's length");
-      assert.equal(result.layoutBreaks, 0, "no leftover line/page breaks");
+      // a line break every 4 bars (else MuseScore stretches the few bars of the
+      // last line across the page) and no break left over from before
+      const lineBreaks = Array.from({ length: Math.floor((ex.measures - 1) / 4) }, (_, i) => `${4 * (i + 1)}:line`);
+      assert.deepEqual(result.layoutBreaks, lineBreaks, "line breaks");
       // first onset coloured green
       const firstColored = Object.values(main.staves).flat().find((e) => !e.rest).notes[0];
       assert.equal(firstColored.color?.toLowerCase(), "#1a9e3f", "colour applied");
@@ -247,6 +250,10 @@ test("MuseScore plugin UI flows", { skip: !available && `mscore not found at ${M
   assert.equal(pr.afterEnableReplace, 0);
   assert.deepEqual(result.reopen.before, { instrument: "bass", selection: "L1", title: "Custom exercise", position: 3 });
   assert.deepEqual(result.reopen.after, result.reopen.before, "reopening the plugin keeps the last settings");
+  const cv = result.compact;
+  assert.ok(cv && cv.compact > 0 && cv.compact < cv.full / 2, `compact view shrinks the window (${cv && cv.compact} vs ${cv && cv.full})`);
+  assert.equal(cv.reopened, true, "compact view is remembered");
+  assert.equal(cv.restored, cv.full, "full view restores the size");
   assert.deepEqual(result.keepGoing, { model: false, playing: null }, "keep going off: playback model not loaded");
   for (const [name, clef] of [["guitar", "guitar"], ["bass", "bass8"]]) {
     const g = result[name];
