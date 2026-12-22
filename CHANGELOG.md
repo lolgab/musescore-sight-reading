@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/lolgab/musescore-sight-reading/compare/v0.2.0...v0.3.0) (2026-12-22)
+
+
+### Features
+
+* compact view that shrinks the trainer to a small bar ([2e336cf](https://github.com/lolgab/musescore-sight-reading/commit/2e336cf81784304bbc9d892711ffb0efce310f75))
+
+
+### Bug Fixes
+
+* a line break every 4 bars so the last line is not stretched ([2e336cf](https://github.com/lolgab/musescore-sight-reading/commit/2e336cf81784304bbc9d892711ffb0efce310f75))
+* exercise no longer changes by itself while playing ([2e336cf](https://github.com/lolgab/musescore-sight-reading/commit/2e336cf81784304bbc9d892711ffb0efce310f75))
+* first note silent when playback starts after an edit ([2e336cf](https://github.com/lolgab/musescore-sight-reading/commit/2e336cf81784304bbc9d892711ffb0efce310f75))
+* guitar and bass exercises skip notes and strings the position cannot play ([2e336cf](https://github.com/lolgab/musescore-sight-reading/commit/2e336cf81784304bbc9d892711ffb0efce310f75))
+* New exercise, Try again and Listen at the top of Read & play ([2e336cf](https://github.com/lolgab/musescore-sight-reading/commit/2e336cf81784304bbc9d892711ffb0efce310f75))
+* presets are saved and deleted per instrument ([2e336cf](https://github.com/lolgab/musescore-sight-reading/commit/2e336cf81784304bbc9d892711ffb0efce310f75))
+
 ## [0.2.0](https://github.com/lolgab/musescore-sight-reading/compare/v0.1.0...v0.2.0) (2026-12-11)
 
 
